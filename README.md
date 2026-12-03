@@ -294,7 +294,12 @@ The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep /usr/local/bin/d
 re-apply the capability after any copy, `chown`, or rebuild: the kernel strips
 `security.capability` from a new inode by design.
 
-The tool checks for cached sudo credentials before starting the TUI.
+Before starting the TUI, dimergio obtains sudo credentials: it validates
+cached credentials and, when a password is needed, prompts for it on the
+normal screen before the TUI starts. If authentication fails, dimergio exits
+with a clear error instead of starting a TUI that could never collect events.
+It also verifies fatrace actually started before launching the TUI and quits
+with fatrace's error output if it did not.
 
 The **target branch** must be writable by your user (or by root if
 using `--sudo`).

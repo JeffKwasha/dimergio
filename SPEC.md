@@ -52,8 +52,15 @@ benchmarking is performed. No assumptions are made about hardware latency.
 ### 3.1 Data Flow
 
 ```
-fatrace -f RW -u -t -p <pid>
-    │
+sudo -v                           ─── sudo preflight: runs before the TUI takes
+    │                                the terminal; skipped for root and for
+    │                                --no-sudo; exits non-zero when
+    │                                authentication fails
+    ▼
+fatrace -f RW -u -t -p <pid>      ─── spawned and verified still running before
+    │                                the TUI starts; if either check fails the
+    │                                error is logged and dimergio exits
+    │                                non-zero without starting the TUI
     ▼
 collector._parse_line()          ─── ReadEvent(timestamp, proc, pid, uid, event_type, file_path)
     │                                Also: PidStat.process_name (resolved from /proc/<pid>/comm)
