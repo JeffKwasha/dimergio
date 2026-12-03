@@ -52,14 +52,18 @@ benchmarking is performed. No assumptions are made about hardware latency.
 ### 3.1 Data Flow
 
 ```
-sudo -v                           ─── sudo preflight: runs before the TUI takes
-    │                                the terminal; skipped for root and for
-    │                                --no-sudo; exits non-zero when
-    │                                authentication fails
+sudo -n fatrace                   ─── the permission check: the non-interactive
+    │                                spawn (skipped for root and --no-sudo)
+    │                                replaces any credential step; dimergio
+    │                                never prompts for a password and never
+    │                                writes sudoers itself. A sudo refusal logs
+    │                                the error plus a copy-pasteable grant
+    │                                command and exits non-zero without
+    │                                starting the TUI
     ▼
 fatrace -f RW -u -t -p <pid>      ─── spawned and verified still running before
-    │                                the TUI starts; if either check fails the
-    │                                error is logged and dimergio exits
+    │                                the TUI starts; an early death logs
+    │                                fatrace's error output and dimergio exits
     │                                non-zero without starting the TUI
     ▼
 collector._parse_line()          ─── ReadEvent(timestamp, proc, pid, uid, event_type, file_path)

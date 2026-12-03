@@ -294,12 +294,20 @@ The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep /usr/local/bin/d
 re-apply the capability after any copy, `chown`, or rebuild: the kernel strips
 `security.capability` from a new inode by design.
 
-Before starting the TUI, dimergio obtains sudo credentials: it validates
-cached credentials and, when a password is needed, prompts for it on the
-normal screen before the TUI starts. If authentication fails, dimergio exits
-with a clear error instead of starting a TUI that could never collect events.
-It also verifies fatrace actually started before launching the TUI and quits
-with fatrace's error output if it did not.
+dimergio never prompts for a password and never modifies sudoers itself. With
+`--sudo` (and when not already root) it spawns fatrace as `sudo -n fatrace`
+(non-interactive), and that spawn is the permission check. If sudo refuses
+because your user has no grant, dimergio prints the error plus this
+copy-pasteable command and exits without starting the TUI:
+
+```bash
+echo '<user> ALL=(root) NOPASSWD: /usr/sbin/fatrace' | sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio
+```
+
+(`<user>` is your login, and the path is your fatrace binary, e.g. from
+`which fatrace`.) Run it once in your own terminal and all future runs are
+silent. dimergio also verifies fatrace actually started before launching the
+TUI and quits with fatrace's error output if it did not.
 
 The **target branch** must be writable by your user (or by root if
 using `--sudo`).
