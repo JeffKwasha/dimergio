@@ -53,6 +53,39 @@ sudo make -C src/dimergio/bpf install
 
 Set `DIMERGIO_MMAP_BIN` to use a tracer that is somewhere else on disk.
 
+### fatrace
+
+fatrace is a runtime dependency, not something dimergio ships:
+[martinpitt/fatrace](https://github.com/martinpitt/fatrace), GPL-3.0, in the
+same class as mergerfs. The distro package covers everything dimergio invokes
+(`-f RW -u -t -t`, and 0.19+ resolves paths without `(deleted)`), so for the
+default `--sudo` mode it is enough:
+
+```bash
+sudo apt install fatrace
+```
+
+A source build exists for two reasons: `--no-sudo` needs a capable binary you
+own (see Permissions), and pinning a commit picks fatrace's fixes ahead of its
+roughly yearly releases. The current pin was built 2026-11-16 from upstream
+main `46fbb7e`, 19 commits past 0.19.1 — first built to check fatrace's
+duplicate-`-t` timestamp semantics against the source rather than a stale man
+page. Rebuild it with:
+
+```bash
+git clone https://github.com/martinpitt/fatrace
+git -C fatrace checkout 46fbb7e   # the pin; update it deliberately
+make -C fatrace
+sudo install -m 0750 fatrace/fatrace /usr/local/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep /usr/local/bin/fatrace
+```
+
+Install it somewhere the package manager does not own. Debug symbols are
+incidental, not a requirement: upstream's Makefile compiles with `-g` and
+nothing strips the result, while Debian's packaging runs `dh_strip`. dimergio
+never reads the symbols — `strip fatrace` before installing if you want the
+smaller binary, and keep them only for gdb backtraces of a crashing fatrace.
+
 ## Workflow
 
 **1. Observe** — run your program through dimergio:
@@ -293,6 +326,17 @@ The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep /usr/local/bin/d
 `0750` so the capability is not offered to every user on the machine, and
 re-apply the capability after any copy, `chown`, or rebuild: the kernel strips
 `security.capability` from a new inode by design.
+
+Never put those capabilities on the distro binary: `/usr/sbin/fatrace` is mode
+`0755`, and file capabilities live on the inode, so every account that can
+execute it runs it with `cap_sys_admin` (near-root) and `cap_dac_read_search`
+(system-wide file-access monitoring of everyone's files). That is the reason
+for the `0750` rule — a capability binary must not be world-executable. A
+package-owned file is a poor host for another reason: an apt upgrade replaces
+the inode and the capability goes with it, so it must be re-applied after
+every upgrade. Keep the capable copy in a directory you own; under `--sudo`
+none of this applies, because the sudoers grant — not a file capability —
+provides the privilege.
 
 dimergio never prompts for a password and never modifies sudoers itself. With
 `--sudo` (and when not already root) it spawns fatrace as `sudo -n fatrace`
