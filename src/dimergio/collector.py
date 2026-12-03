@@ -218,13 +218,17 @@ class IOWaitSampler:
             self._on_charge(charges)
 
 
-def _print_nopasswd_tip(binary: str, file=None) -> None:
+def _print_grant_command(binary: str, file=None) -> None:
     import getpass
 
     if file is None:
-        file = sys.stdout
+        file = sys.stderr
     user = getpass.getuser()
-    print("\nTip: run this once to skip the password prompt:", file=file)
+    print(
+        "\ndimergio needs a passwordless grant for fatrace. "
+        "Run this once in your own terminal:",
+        file=file,
+    )
     print(
         f"  echo '{user} ALL=(root) NOPASSWD: {binary}' | "
         f"sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio\n",
@@ -390,31 +394,11 @@ class Collector:
             cum += s.read_count
             s.tracked = cum / total <= 0.80 or len([x for x in ranked if x.tracked]) == 0
 
-    def _ensure_sudo(self) -> None:
-        """Validate sudo credentials before the TUI takes the terminal."""
-        if not self.use_sudo or os.geteuid() == 0:
-            return
-        try:
-            ok = subprocess.run(["sudo", "-v"]).returncode == 0
-        except OSError:
-            ok = False
-        if ok:
-            return
-        print(
-            "dimergio needs sudo to run fatrace, but sudo authentication failed.",
-            file=sys.stderr,
-        )
-        _print_nopasswd_tip(
-            shutil.which("fatrace") or "/usr/sbin/fatrace", file=sys.stderr
-        )
-        sys.exit(1)
-
     def _build_fatrace_cmd(self) -> list[str]:
         """Construct the fatrace command line (single source of truth)."""
         fatrace = shutil.which("fatrace") or "/usr/sbin/fatrace"
         cmd = [fatrace, "-f", "RW", "-u", "-t", "-t"]
         if self.use_sudo and os.geteuid() != 0:
-            _print_nopasswd_tip(fatrace)
             # An interactive sudo prompt started while the TUI owns the tty
             # is unreachable and its termios restore kills the TUI's keyboard
             # input (the same hazard mmap.py documents).
@@ -489,6 +473,12 @@ class Collector:
             f"fatrace exited during startup with exit code {code}{detail}",
             file=sys.stderr,
         )
+        # sudo authors its refusals with a "sudo:" prefix; only those mean the
+        # grant command is the fix (a fanotify denial is not).
+        if any("sudo:" in line for line in self._fatrace_stderr):
+            _print_grant_command(
+                shutil.which("fatrace") or "/usr/sbin/fatrace", file=sys.stderr
+            )
         sys.exit(1)
 
     def stop_fatrace(self) -> None:
@@ -532,7 +522,6 @@ class Collector:
             logger.info("done (preloaded) — %d reads, %d files", nreads, nfiles)
             return self._accumulators
 
-        self._ensure_sudo()
         domains, br2domain = io_domains(self.pool.branches, read_mounts())
         sampler = IOWaitSampler(
             domains,
