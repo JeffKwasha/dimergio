@@ -1,11 +1,8 @@
-"""dimergio never authenticates sudo; a refusal prints the grant command.
+"""A sudo refusal during fatrace startup prints the grant command and exits non-zero.
 
-An interactive sudo prompt raced the 1 s liveness grace: it could never be
-answered once the TUI owned the tty. The model is now: spawn fatrace with
-`sudo -n` (the spawn IS the permission check), never run `sudo -v`, never
-prompt, never write /etc/sudoers.d. When sudo refuses, dimergio exits
-non-zero and prints the one-time grant command for the user to run in their
-own terminal.
+dimergio never authenticates sudo itself: the sudo -n spawn is the
+permission check, and the copy-pasteable NOPASSWD command is printed for
+the user to run in their own terminal.
 """
 
 import getpass
@@ -68,6 +65,7 @@ def test_live_path_never_runs_sudo_v(tmp_path, monkeypatch):
     _collector(tmp_path, use_sudo=True).run()
 
     assert ["sudo", "-v"] not in run_calls
+    assert ["sudo", "-v"] not in popen_calls
     assert popen_calls[0][:2] == ["sudo", "-n"]
 
 

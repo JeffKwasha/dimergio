@@ -218,19 +218,24 @@ class IOWaitSampler:
             self._on_charge(charges)
 
 
-def _print_grant_command(binary: str, file=None) -> None:
+def _fatrace_binary() -> str:
+    return shutil.which("fatrace") or "/usr/sbin/fatrace"
+
+
+def _print_grant_command(file=None) -> None:
     import getpass
 
     if file is None:
         file = sys.stderr
     user = getpass.getuser()
+    fatrace = _fatrace_binary()
     print(
         "\ndimergio needs a passwordless grant for fatrace. "
         "Run this once in your own terminal:",
         file=file,
     )
     print(
-        f"  echo '{user} ALL=(root) NOPASSWD: {binary}' | "
+        f"  echo '{user} ALL=(root) NOPASSWD: {fatrace}' | "
         f"sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio\n",
         file=file,
     )
@@ -396,7 +401,7 @@ class Collector:
 
     def _build_fatrace_cmd(self) -> list[str]:
         """Construct the fatrace command line (single source of truth)."""
-        fatrace = shutil.which("fatrace") or "/usr/sbin/fatrace"
+        fatrace = _fatrace_binary()
         cmd = [fatrace, "-f", "RW", "-u", "-t", "-t"]
         if self.use_sudo and os.geteuid() != 0:
             # An interactive sudo prompt started while the TUI owns the tty
@@ -440,8 +445,6 @@ class Collector:
                 if line:
                     self._fatrace_stderr.append(line)
 
-        # stderr used to be DEVNULL: a child that died at startup (sudo -n
-        # refusal, fanotify denied) was silent and the TUI still started.
         try:
             self._fatrace_proc = subprocess.Popen(
                 cmd,
@@ -476,9 +479,7 @@ class Collector:
         # sudo authors its refusals with a "sudo:" prefix; only those mean the
         # grant command is the fix (a fanotify denial is not).
         if any("sudo:" in line for line in self._fatrace_stderr):
-            _print_grant_command(
-                shutil.which("fatrace") or "/usr/sbin/fatrace", file=sys.stderr
-            )
+            _print_grant_command(file=sys.stderr)
         sys.exit(1)
 
     def stop_fatrace(self) -> None:

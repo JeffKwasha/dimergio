@@ -1,10 +1,7 @@
 """fatrace must be proven alive before the TUI takes the terminal.
 
-A fatrace child that dies at startup (sudo -n refusal, fanotify denied,
-missing binary) used to be silent: stderr went to DEVNULL, nothing checked
-the child, and the TUI started anyway and sat empty forever. Startup now
-drains the child's stderr into a bounded buffer, gives the child a short
-grace period to prove it is still alive, and exits non-zero with the
+Startup drains the child's stderr into a bounded buffer, gives the child a
+short grace period to prove it is still alive, and exits non-zero with the
 captured error output when it does not.
 """
 
