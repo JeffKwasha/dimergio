@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -49,6 +50,10 @@ S     = r"\s+"                    # whitespace separator
 _LINE_RE = re.compile(
     rf"^{TS}{S}{PROC}\({PID}\){S}\[{UID}:{GID}\]:{S}{EVENT}{S}{PATH}$"
 )
+
+FATRACE_STARTUP_GRACE = 1.0
+FATRACE_STARTUP_POLL = 0.05
+FATRACE_STDERR_TAIL = 20
 
 
 def _cycle_sort_key(current: str, direction: int, keys: tuple[str, ...]) -> str:
@@ -213,6 +218,20 @@ class IOWaitSampler:
             self._on_charge(charges)
 
 
+def _print_nopasswd_tip(binary: str, file=None) -> None:
+    import getpass
+
+    if file is None:
+        file = sys.stdout
+    user = getpass.getuser()
+    print("\nTip: run this once to skip the password prompt:", file=file)
+    print(
+        f"  echo '{user} ALL=(root) NOPASSWD: {binary}' | "
+        f"sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio\n",
+        file=file,
+    )
+
+
 class Collector:
     """Runs fatrace, accumulates read events with I/O wait correlation."""
 
@@ -251,6 +270,8 @@ class Collector:
         self._preloaded = preloaded
         self._fatrace_proc: subprocess.Popen | None = None
         self._fatrace_thread: threading.Thread | None = None
+        self._fatrace_stderr: deque[str] = deque(maxlen=FATRACE_STDERR_TAIL)
+        self._fatrace_stderr_thread: threading.Thread | None = None
         self.mmap_pids = mmap_pids or []
         self._sampler: IOWaitSampler | None = None
         self.symlink_depth = symlink_depth
@@ -369,20 +390,35 @@ class Collector:
             cum += s.read_count
             s.tracked = cum / total <= 0.80 or len([x for x in ranked if x.tracked]) == 0
 
+    def _ensure_sudo(self) -> None:
+        """Validate sudo credentials before the TUI takes the terminal."""
+        if not self.use_sudo or os.geteuid() == 0:
+            return
+        try:
+            ok = subprocess.run(["sudo", "-v"]).returncode == 0
+        except OSError:
+            ok = False
+        if ok:
+            return
+        print(
+            "dimergio needs sudo to run fatrace, but sudo authentication failed.",
+            file=sys.stderr,
+        )
+        _print_nopasswd_tip(
+            shutil.which("fatrace") or "/usr/sbin/fatrace", file=sys.stderr
+        )
+        sys.exit(1)
+
     def _build_fatrace_cmd(self) -> list[str]:
         """Construct the fatrace command line (single source of truth)."""
         fatrace = shutil.which("fatrace") or "/usr/sbin/fatrace"
         cmd = [fatrace, "-f", "RW", "-u", "-t", "-t"]
         if self.use_sudo and os.geteuid() != 0:
-            import getpass
-
-            user = getpass.getuser()
-            print("\nTip: run this once to skip the password prompt:")
-            print(
-                f"  echo '{user} ALL=(root) NOPASSWD: {fatrace}' | "
-                f"sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio\n"
-            )
-            cmd = ["sudo"] + cmd
+            _print_nopasswd_tip(fatrace)
+            # An interactive sudo prompt started while the TUI owns the tty
+            # is unreachable and its termios restore kills the TUI's keyboard
+            # input (the same hazard mmap.py documents).
+            cmd = ["sudo", "-n"] + cmd
         return cmd
 
     def start_fatrace(self, sampler: IOWaitSampler) -> None:
@@ -394,6 +430,7 @@ class Collector:
         if self._fatrace_proc is not None:
             return
         cmd = self._build_fatrace_cmd()
+        self._fatrace_stderr.clear()
 
         def reader() -> None:
             assert self._fatrace_proc is not None and self._fatrace_proc.stdout is not None
@@ -412,18 +449,50 @@ class Collector:
                 elif self._verbose:
                     logger.info("  → dropped")
 
-        self._fatrace_proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            cwd=str(self.pool.mount),
-        )
+        def stderr_drain() -> None:
+            assert self._fatrace_proc is not None and self._fatrace_proc.stderr is not None
+            for raw in self._fatrace_proc.stderr:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self._fatrace_stderr.append(line)
+
+        # stderr used to be DEVNULL: a child that died at startup (sudo -n
+        # refusal, fanotify denied) was silent and the TUI still started.
+        try:
+            self._fatrace_proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=str(self.pool.mount),
+            )
+        except OSError as exc:
+            print(f"dimergio could not start fatrace: {exc}", file=sys.stderr)
+            sys.exit(1)
         assert self._fatrace_proc.stdout is not None
         self._fatrace_thread = threading.Thread(target=reader, daemon=True)
         self._fatrace_thread.start()
+        self._fatrace_stderr_thread = threading.Thread(target=stderr_drain, daemon=True)
+        self._fatrace_stderr_thread.start()
+
+        deadline = time.monotonic() + FATRACE_STARTUP_GRACE
+        code = self._fatrace_proc.poll()
+        while code is None and time.monotonic() < deadline:
+            time.sleep(FATRACE_STARTUP_POLL)
+            code = self._fatrace_proc.poll()
+        if code is None:
+            return
+        if self._fatrace_stderr_thread is not None:
+            self._fatrace_stderr_thread.join(timeout=0.2)
+        tail = "\n".join(self._fatrace_stderr)
+        detail = f":\n{tail}" if tail else " (no error output; killed by signal?)"
+        print(
+            f"fatrace exited during startup with exit code {code}{detail}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     def stop_fatrace(self) -> None:
-        """Terminate fatrace and join its reader thread cleanly."""
+        """Terminate fatrace and join its reader and stderr threads cleanly."""
         if self._fatrace_proc is None:
             return
         self._fatrace_proc.terminate()
@@ -433,8 +502,11 @@ class Collector:
             self._fatrace_proc.kill()
         if self._fatrace_thread is not None:
             self._fatrace_thread.join(timeout=2)
+        if self._fatrace_stderr_thread is not None:
+            self._fatrace_stderr_thread.join(timeout=2)
         self._fatrace_proc = None
         self._fatrace_thread = None
+        self._fatrace_stderr_thread = None
 
     @property
     def is_monitoring(self) -> bool:
@@ -460,6 +532,7 @@ class Collector:
             logger.info("done (preloaded) — %d reads, %d files", nreads, nfiles)
             return self._accumulators
 
+        self._ensure_sudo()
         domains, br2domain = io_domains(self.pool.branches, read_mounts())
         sampler = IOWaitSampler(
             domains,
@@ -470,7 +543,14 @@ class Collector:
         )
         sampler.start()
         self._sampler = sampler
-        self.start_fatrace(sampler)
+        # Startup aborts with SystemExit before the try below; tear down what
+        # already started (the sampler thread and any fatrace threads).
+        try:
+            self.start_fatrace(sampler)
+        except SystemExit:
+            self.stop_fatrace()
+            sampler.stop()
+            raise
 
         for pid in self.mmap_pids:
             if not self._mmap_watcher.enable(pid, self._on_mmap):
