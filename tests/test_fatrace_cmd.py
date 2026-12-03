@@ -3,7 +3,9 @@
 fatrace prints hour:minute:second.microsecond with one -t and epoch seconds
 with two. The parser reads epoch seconds, so the duplicate -t is required.
 The binary on PATH wins over the distro path, so a local build or a setcap
-install works without root-owned /usr/sbin.
+install works without root-owned /usr/sbin. Under sudo the command is
+prefixed `sudo -n`: an interactive prompt while the TUI owns the tty can
+never be answered.
 """
 
 from pathlib import Path
@@ -13,13 +15,13 @@ from dimergio.collector import Collector
 from dimergio.model import Branch, Pool
 
 
-def _collector(tmp_path: Path) -> Collector:
+def _collector(tmp_path: Path, **kw) -> Collector:
     pool = Pool(
         mount=tmp_path / "pool",
         name="TEST",
         branches=[Branch(path=tmp_path / "a", device="dm-0", rotational=True)],
     )
-    return Collector(pool=pool, data_path=tmp_path / "pool")
+    return Collector(pool=pool, data_path=tmp_path / "pool", **kw)
 
 
 def test_fatrace_uses_double_timestamp_for_epoch_seconds(tmp_path):
@@ -48,3 +50,10 @@ def test_fatrace_falls_back_to_the_distro_path(tmp_path):
         cmd = _collector(tmp_path)._build_fatrace_cmd()
 
     assert cmd[0] == "/usr/sbin/fatrace"
+
+
+def test_fatrace_sudo_is_non_interactive(tmp_path):
+    with mock.patch("os.geteuid", return_value=1000):
+        cmd = _collector(tmp_path, use_sudo=True)._build_fatrace_cmd()
+
+    assert cmd[:2] == ["sudo", "-n"]

@@ -338,6 +338,8 @@ def test_start_stop_fatrace_manages_proc_and_thread():
     fake_stdout.__iter__.return_value = _blocking_lines()
     fake_proc = mock.MagicMock()
     fake_proc.stdout = fake_stdout
+    fake_proc.stderr = iter(())
+    fake_proc.poll.return_value = None
     # Mimic a real fatrace: terminating the process ends the stdout stream,
     # which unwinds the reader's `for raw in proc.stdout` loop.
     fake_proc.terminate.side_effect = stop.set
