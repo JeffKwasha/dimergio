@@ -1,27 +1,12 @@
 #!/bin/sh
-# Attribution gate: the single source of the blocked patterns.
-#
-# Every layer (commit hooks, push hook, CI) runs this program. It is the one
-# file exempt from its own content rule — the exemption follows the running
-# script's path, not a hardcoded entry, so it survives a rename and covers
-# nothing else.
-#
-# Usage:
-#   check-attribution.sh staged              # pre-commit: identity + index
-#   check-attribution.sh commit <sha>...     # one commit: identity, credit trailers, tree
-#   check-attribution.sh range <old> <new>   # commits in old..new (all-zero old = new ref)
-#   check-attribution.sh push                # pre-push: reads <ref> <lsha> <ref> <rsha> lines
-#   check-attribution.sh text <label> <str>  # free text (ref name)
-#   check-attribution.sh credits <label>     # credit trailers on stdin; prose is free
-#   check-attribution.sh tree                # the index as checked out
+# Attribution gate: the single source of the blocked patterns. Every layer
+# (commit hooks, push hook, CI) runs this program; it is the one file exempt
+# from its own content rule, and the exemption follows the running script's
+# physical path, so it survives a rename and covers nothing else.
 set -eu
 
-# Single source of the patterns (lowercase; text checks fold case with tr,
-# content checks pass each as a fixed-string pattern). Two kinds: the
-# company name — rename-proof, since domains, emails, URLs, and package
-# scopes carry it whatever the interface is called — and today's product
-# labels, hyphenated model IDs included. Other tools are deliberately
-# absent: only this vendor is banned, not AI usage in general.
+# Lowercase. The company name is rename-proof — domains, emails, URLs, and
+# package scopes carry it — and other tools are deliberately absent.
 BLOCKED_LIST='anthropic
 claude code
 claude-
@@ -99,9 +84,8 @@ check_idents() {
         check_text "commit identity"
 }
 
-# Only what GitHub parses as credit: Co-authored-by trailer lines. Message
-# and PR prose are free expression — complaints about models belong there —
-# and the gate reads exactly the structure a platform would credit.
+# Only trailer lines count: message and PR prose are free expression, so the
+# gate reads exactly the structure a platform would credit.
 check_credits() { # $1 = label; message or PR text on stdin
     label=$1
     credits=$(

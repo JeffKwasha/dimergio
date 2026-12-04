@@ -26,7 +26,6 @@ def _watcher(binary: str | None = None) -> MmapWatcher:
     return MmapWatcher(path_ok=lambda p: True, binary=binary)
 
 
-# ─── candidate scan ────────────────────────────────────────────────
 def test_scan_filters_and_sorts(monkeypatch):
     w = _watcher()
     monkeypatch.setattr(os, "listdir", lambda _: ["100", "101", "999", "x"])
@@ -73,13 +72,11 @@ def test_has_mapping_under_data():
     other = "7f..-7f.. r--p 00000000 00:1f 1001 /pool/other/x.bin\n"
     with mock.patch("builtins.open", return_value=io.StringIO(other)):
         assert not w._has_mapping_under_data(123)
-    # (deleted) mappings are ignored entirely.
     deleted = "7f..-7f.. r--p 00000000 00:1f 1001 /pool/data/model.bin (deleted)\n"
     with mock.patch("builtins.open", return_value=io.StringIO(deleted)):
         assert not w._has_mapping_under_data(123)
 
 
-# ─── mapping address → path resolution ─────────────────────────────
 def test_build_addr_map_skips_deleted():
     w = _watcher()
     maps = (
@@ -146,7 +143,6 @@ def _blocking_proc() -> tuple[mock.MagicMock, threading.Event]:
     return fake_proc, stop
 
 
-# ─── tracer subprocess protocol ────────────────────────────────────
 def test_enable_streams_events():
     w = _watcher(binary="/nonexistent/dimergio-mmap")
     received: list[tuple[int, int, int]] = []
@@ -162,7 +158,6 @@ def test_enable_streams_events():
     assert w._thread is not None
     w._thread.join(timeout=2)
     assert received == [(101, 42, 3), (102, 43, 7), (100, 44, 2)]
-    # Reader thread clears the stale proc ref on exit.
     assert w._proc is None
 
 
@@ -211,7 +206,6 @@ def test_set_interval_sends_i_command():
     w.stop()
 
 
-# ─── tracer must never touch the TUI's terminal ─────────────────────
 def test_tracer_detaches_from_controlling_terminal(monkeypatch):
     """The tracer child must be setid()'d so a (sudo) child can never read
     /dev/tty or restore termios over the TUI's raw mode — the regression
@@ -254,7 +248,6 @@ def test_tracer_sudo_runs_passwordless_and_detached(monkeypatch):
     assert popen.call_args.kwargs.get("start_new_session") is True
 
 
-# ─── CLI: bare `dimergio` must still expose watch defaults ─────────
 def test_parser_no_args_exposes_mmap_pid():
     """`dimergio` with no subcommand runs cmd_watch, so every watch default
     must exist on the namespace (set via parser.set_defaults). Regression for
@@ -319,7 +312,6 @@ def test_watcher_runs_the_tracer_and_reports_faults(tmp_path):
     assert events and events[0] == (1234, 4242, 7)
 
 
-# ─── a tracer that dies must be reported with its reason ────────────
 def _script(tmp_path, name, body):
     path = tmp_path / name
     path.write_text("#!/usr/bin/env python3\n" + body)

@@ -1,21 +1,12 @@
 // SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
 /* dimergio mmap tracer — userspace half.
  *
- * Loads the CO-RE BPF program, attaches a kprobe to filemap_fault, and
- * drains the per-(pid, mapping) fault counters every sampling window, printing
- * one line per entry:
+ * Attaches a kprobe to filemap_fault and prints one line per drained entry
+ * each sampling window:
  *
  *     <pid> <vm_start> <count>
  *
- * The address is the start of the mapping the fault happened in; the collector
- * resolves it to a path through /proc/<pid>/maps.
- *
- * Commands on stdin (no respawn needed):
- *     +<pid>      start tracing this pid
- *     -<pid>      stop tracing this pid (and clear its accumulated counts)
- *     i <ms>      change the sampling window in milliseconds
- *
- * Exits cleanly on SIGINT / SIGTERM.
+ * Commands on stdin (no respawn): +<pid>, -<pid>, i <ms>.
  */
 #include <errno.h>
 #include <signal.h>
@@ -70,7 +61,6 @@ static void clear_pid(struct mmap_tracer_bpf *skel, __u32 pid)
     }
 }
 
-/* Read the aggregated counters, emit non-zero entries, reset them to zero. */
 static void dump_faults(struct mmap_tracer_bpf *skel)
 {
     struct bpf_map *map = skel->maps.faults;
