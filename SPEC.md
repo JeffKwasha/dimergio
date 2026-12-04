@@ -62,12 +62,12 @@ resolve fatrace                   ─── the capability copy at <package>/bin
     │                                never runs sudo -v, never writes sudoers
     ▼
 fatrace -f RW -u -t -t           ─── spawned and verified still working before
-    │                                the TUI starts: an early death, or a
-    │                                degraded run whose fanotify watches were
-    │                                all denied (fatrace stays alive but
-    │                                traces nothing), logs fatrace's own error
-    │                                output and dimergio exits non-zero
-    │                                without starting the TUI
+    │                                the TUI starts: an early death, or a run
+    │                                whose fanotify marks were denied with
+    │                                EPERM (fatrace stays alive but traces
+    │                                nothing), logs fatrace's own error output
+    │                                and dimergio exits non-zero without
+    │                                starting the TUI
     ▼
 collector._parse_line()          ─── ReadEvent(timestamp, proc, pid, uid, event_type, file_path)
     │                                Also: PidStat.process_name (resolved from /proc/<pid>/comm)
@@ -161,10 +161,20 @@ Duplicate labels are disambiguated with an index suffix (e.g. `r1`, `r2`).
 
 ### 4.5 Volume path remapping
 
-fatrace reports paths through the btrfs volume mount (e.g. `/mnt/@/ssd_games/Data/...`),
-not the user-facing pool-relative path (`Data/...`). The collector builds a volume map
-from `/proc/mounts` to remap each fatrace path to a pool-relative path. This enables
-consistent file tracking across branches that use different mount layouts.
+fatrace reports the backing file's path, never the mergerfs path. On btrfs the
+kernel marks the whole filesystem through the mount whose root is the
+superblock root — the top-level subvolume mount, e.g.
+`/mnt/dev/HGST_r1/@/ai/Data/...`. Marks on subvolume mounts
+(`/mnt/@/r1_ai`) are refused with `Invalid cross-device link` (EXDEV) since
+Linux 6.8, because a subvolume carries a different fsid from its superblock
+root; the filesystem mark made through the volume mount still delivers events
+for every subvolume.
+
+The collector builds a volume map from `/proc/mounts` (branch subvolume →
+parent volume mount) and remaps each volume path to the pool-relative path
+(`Data/...`), so tracking is identical across branches and mount layouts. A
+btrfs pool therefore needs each filesystem's top-level subvolume mounted; with
+only subvolume mounts, no btrfs mark is possible and fatrace traces nothing.
 
 ## 5. Data Collection (collector.py)
 
@@ -176,10 +186,11 @@ size and date first — a mismatch exits before the TUI), then
 `PATH`, then `/usr/sbin/fatrace`. With `--sudo` the command is prefixed
 `sudo -n`.
 
-Startup rejects a degraded run as well as a dead one: a fatrace that stays
-alive with every watch denied (`Operation not permitted`) would trace
+Startup rejects a dead run and the unprivileged degraded run: a fatrace that
+stays alive with its marks denied by `Operation not permitted` would trace
 nothing, so its errors are logged with the copy procedure and dimergio exits
-before the TUI.
+before the TUI. Per-mount refusals that still leave watches in place are not
+fatal — on btrfs, EXDEV for subvolume mounts is expected (Section 4.5).
 
 ```
 <fatrace> -f RW -u -t -t
@@ -195,9 +206,12 @@ There is no per-PID filter on the fatrace command. Scope comes from the UID
 filter plus the tracked-path rule, and `--pid` / `--process` only decide when to
 stop observing.
 
-Note: `-c` (only current mount) is NOT used — fanotify cannot watch FUSE/mergerfs
-mounts. Instead, fatrace runs against the raw btrfs volume mounts, and paths are
-remapped to pool-relative via the volume map (Section 4.5).
+Note: `-c` (only current mount) is NOT used — FUSE/mergerfs mounts report a
+zero fsid, so fanotify refuses a file-handle mark on them. Instead fatrace runs
+its default all-mounts mode: each btrfs filesystem is marked through its
+top-level subvolume mount, and per-subvolume marks are refused with EXDEV on
+Linux 6.8+, which is benign because the filesystem mark covers every subvolume.
+Paths are remapped to pool-relative via the volume map (Section 4.5).
 
 Output format (per line):
 
@@ -511,11 +525,11 @@ cancels).
 fanotify (and therefore fatrace) does not report accesses that happen through
 `mmap`, so a llama.cpp model load or an emulator loading assets leaves no trace
 in dimergio. A CO-RE eBPF tracer (`dimergio-mmap`, a kprobe on
-`filemap_fault`) counts page faults per `(pid, inode)` and streams aggregated
-windows (`<pid> <ino> <count>`) over stdin/stdout to the collector, which maps
-the inode back to a path via `/proc/<pid>/maps` (cached per pid) and folds each
-fault into the normal accumulation pipeline (per-file reads + iowait share,
-sampler event counts, PID stats).
+`filemap_fault`) counts page faults per `(pid, mapping start)` and streams
+aggregated windows (`<pid> <vm_start> <count>`) over stdin/stdout to the
+collector, which maps the address back to a path via `/proc/<pid>/maps`
+(cached per pid) and folds each fault into the normal accumulation pipeline
+(per-file reads + iowait share, sampler event counts, PID stats).
 
 The tracer is built from `src/dimergio/bpf` (C sources and Makefile, shipped
 as package data) and `make install` puts it in the package's `bin/` beside

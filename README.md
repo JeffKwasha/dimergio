@@ -35,7 +35,8 @@ from actual observation.
 - `fatrace` — file access tracing (full paths, UID filtering)
 - `mergerfs` — FUSE pool with at least two branches
 - Python **≥3.10** with `rich` library
-- `clang` + `bpftool` — only to build the optional mmap tracer
+- `clang`, `bpftool`, `pkg-config` and the libbpf/elf/zlib/zstd headers — only
+  to build the optional mmap tracer
 
 ## Install
 
@@ -161,11 +162,12 @@ the PREVIEW panel (or `q` to quit).
 model loaders, many emulators, data loaders) never show up in fatrace — the
 kernel's fanotify API does not report mmap accesses. dimergio detects them
 with a small eBPF tracer (`dimergio-mmap`, a CO-RE `filemap_fault` kprobe that
-counts page faults per PID/inode). Press `m` to scan for candidate PIDs; the
-scan also moves focus to the process list. `Enter` on a process toggles
-watching its mmap faults; watched faults are folded into the same per-file
-iowait/read ranking as fatrace reads. `Tab` or `End` returns focus to the file
-list. You can start a PID under watch directly with `--mmap-pid N` (repeatable).
+counts page faults per PID and mapping address). Press `m` to scan for
+candidate PIDs; the scan also moves focus to the process list. `Enter` on a
+process toggles watching its mmap faults; watched faults are folded into the
+same per-file iowait/read ranking as fatrace reads. `Tab` or `End` returns
+focus to the file list. You can start a PID under watch directly with
+`--mmap-pid N` (repeatable).
 Without the tracer, mmap detection degrades to a no-op: `m` still lists
 candidates and `Enter` reports why it cannot watch them.
 
@@ -351,13 +353,21 @@ privilege is either root or file capabilities on the capability copy that
 Install shows how to make next to the dimergio package:
 
 ```bash
-sudo setcap cap_sys_admin,cap_dac_read_search+ep src/dimergio/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep <package>/bin/fatrace
 ```
 
 `cap_sys_admin` lets fanotify start. `cap_dac_read_search` lets modern fatrace
 turn an event handle back into a path through `open_by_handle_at`. With only
 the first, every event prints `(deleted)` and dimergio drops it, because the
 parser needs a path.
+
+On btrfs, mount each filesystem's top-level subvolume (subvolume id 5) as well
+as the subvolumes you use. Since Linux 6.8 fanotify refuses a mark on a
+subvolume mount (`Invalid cross-device link`), so fatrace prints that error for
+every subvolume mount and watches the filesystem through the volume mount
+instead; those errors are harmless, and events from all subvolumes still
+arrive. With only subvolume mounts, no btrfs mark can be made and nothing is
+traced.
 
 The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep <package>/bin/dimergio-mmap`
 (the path `make install` prints).
@@ -381,9 +391,10 @@ dimergio never prompts for a password, never runs `sudo -v`, and never
 modifies sudoers itself. In the default mode the spawn of fatrace is the
 permission check: a capability copy whose size or date no longer matches
 `/usr/sbin/fatrace` is refused before fatrace starts, and an unprivileged run
-either kills fatrace at startup or leaves it alive with every fanotify watch
-denied — tracing nothing — in which case dimergio logs fatrace's own errors
-plus the copy-pasteable fix and exits without starting the TUI.
+either kills fatrace at startup or leaves it alive with every fanotify mark
+denied by `Operation not permitted` — tracing nothing — in which case dimergio
+logs fatrace's own errors plus the copy-pasteable fix and exits without
+starting the TUI.
 
 `--sudo` is the opt-in variant for users who maintain their own passwordless
 sudo rule for fatrace. It spawns `sudo -n fatrace` (non-interactive — an
@@ -406,11 +417,13 @@ Branches are classified into speed tiers (nvme, ssd, hdd) based on
 the rotational flag and device name prefix. Short labels are derived
 from the last path component with common suffixes stripped.
 
-Fatrace runs against raw btrfs volume mounts (not FUSE), and paths
-are remapped to pool-relative via the volume map. One resolver in
-`pool.py` does this for the live TUI and for `--from-log`, so both track the
-same files. Symlinks are resolved to the real file, and a file is tracked when
-it lives under the data path or is reachable through a symlink there.
+Fatrace marks each btrfs filesystem through its top-level subvolume mount (not
+FUSE), and the paths it reports arrive through that volume mount — for example
+`/mnt/dev/HGST_r1/@/ai/models/x.gguf` — then get remapped to pool-relative via
+the volume map. One resolver in `pool.py` does this for the live TUI and for
+`--from-log`, so both track the same files. Symlinks are resolved to the real
+file, and a file is tracked when it lives under the data path or is reachable
+through a symlink there.
 
 Branches that share a set of block devices (one btrfs pool) also share an
 **IO domain**: their `io_ticks` are summed before the per-event share is
