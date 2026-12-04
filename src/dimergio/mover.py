@@ -12,15 +12,14 @@ from .state import StateManager
 
 
 class VerifyError(OSError):
-    """Raised when SHA256 verification of a copied file fails."""
+    """SHA256 verification of a copied file failed."""
 
 
 def _resolve_source(pool: Pool, src_branch, rel: Path) -> tuple[Path, Path]:
     """Return (real source path, canonical rel path) for a move.
 
-    Tracked paths are normally canonical, but offline/preloaded data may hold
-    symlink paths. We never move a symlink itself: resolve it to the real file
-    and take the canonical rel path of that real location.
+    Offline/preloaded data may hold symlink paths, but a symlink itself is
+    never moved: resolve it to the real file and take that canonical rel path.
     """
     src_path = src_branch.path / rel
     if not src_path.is_symlink() and src_path.exists():
@@ -61,8 +60,7 @@ def execute_move_plan(
         src_branch = pool.branches[plan.file.branch_idx]
         dst_branch = pool.branches[plan.target_branch_idx]
 
-        # Never move a symlink: resolve to the real file and re-derive the
-        # canonical rel path (live sessions already track canonical paths).
+        # Resolve symlinks to the real file; live sessions track canonical paths.
         src_path, canonical_rel = _resolve_source(pool, src_branch, rel)
         dst_path = dst_branch.path / canonical_rel
 

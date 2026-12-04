@@ -48,17 +48,11 @@ _PACKAGE_BIN = Path(__file__).resolve().parent / "bin"
 class MmapWatcher:
     """Detect mmap (page-fault) reads that fanotify/fatrace never see.
 
-    fanotify does not report accesses that happen through mmap(2), so a model
-    loaded by llama.cpp leaves no trace in fatrace.  MmapWatcher closes that
-    gap with a CO-RE eBPF tracer (``dimergio-mmap``) that counts page faults
-    per (pid, inode) and streams them to this process, which hands them to the
-    collector's normal accumulation pipeline.
-
-    Cost scales with actual faults (zero when idle) — no PTE walks, no
-    per-window scans of the whole mapping.
+    fanotify does not report mmap(2) accesses, so MmapWatcher counts page
+    faults per (pid, inode) with a CO-RE eBPF tracer (``dimergio-mmap``) and
+    hands them to the normal accumulation pipeline. Cost scales with faults.
     """
 
-    # A cached /proc/<pid>/maps is re-read when a lookup misses after this long.
     MAPS_TTL_S = 2.0
 
     def __init__(
@@ -132,14 +126,12 @@ class MmapWatcher:
         with self._lock:
             return set(self._watching)
 
-    # ── one-shot candidate scan ──────────────────────────────────────
     def scan(self) -> list[MmapCandidate]:
-        """Return processes doing storage I/O whose file mappings fall under
-        the watched data path, sorted by total ``read_bytes`` descending.
+        """Processes doing storage I/O whose mappings fall under the watched
+        data path, sorted by total ``read_bytes``.
 
-        ``read_bytes`` is a monotonic per-process counter (mmap page-ins
-        included), so the ordering is stable across scans — unlike a rate,
-        which would collapse to zero between scans.
+        ``read_bytes`` is a monotonic counter, so ordering is stable between
+        scans; a rate would collapse to zero.
         """
         totals: list[MmapCandidate] = []
         for entry in os.listdir("/proc"):
@@ -174,10 +166,9 @@ class MmapWatcher:
             return False
         return False
 
-    # ── tracer lifecycle ─────────────────────────────────────────────
     def enable(self, pid: int, on_event: Callable[[int, int, int], None]) -> bool:
-        """Start tracing ``pid``'s mmap page faults.  Returns False if the
-        tracer binary is unavailable or failed to start."""
+        """Start tracing ``pid``'s mmap page faults; False when the tracer is
+        unavailable or failed to start."""
         if not self._binary:
             if self.last_error is None:
                 self.last_error = "mmap tracer is not available"
@@ -221,12 +212,9 @@ class MmapWatcher:
         assert self._binary is not None
         cmd = [self._binary, "--interval-ms", str(self._interval_ms)]
         if self._use_sudo and os.geteuid() != 0:
-            # The tracer runs under sudo while the TUI's key reader owns the
-            # terminal. An interactive sudo would prompt on /dev/tty and, on
-            # exit, restore termios over the TUI's raw mode — silently killing
-            # all keyboard input. Refuse to run it unless sudo is passwordless,
-            # and detach the child from the controlling terminal entirely so it
-            # can never touch the user's tty.
+            # The tracer runs under sudo while the TUI owns the terminal: an
+            # interactive prompt would restore termios over the TUI's raw mode
+            # and kill keyboard input, so require passwordless sudo and detach.
             if subprocess.run(["sudo", "-n", "true"]).returncode != 0:
                 import getpass
                 self.last_error = "mmap tracer needs passwordless sudo"
@@ -263,10 +251,8 @@ class MmapWatcher:
         return True
 
     def _drain_stderr(self, proc) -> None:
-        """Keep the tracer's own error lines so a failure can name its cause.
-
-        The child prints one startup line on success and a libbpf reason when
-        loading or attaching fails. We never discard that reason.
+        """Keep the tracer's error lines so a failure can name its cause; the
+        child prints one startup line, or a libbpf reason when attach fails.
         """
         if proc.stderr is None:
             return
@@ -328,8 +314,7 @@ class MmapWatcher:
             cb = self._on_event
             if cb is not None:
                 cb(pid, addr, count)
-        # Tracer exited. If we did not ask it to stop, the user's request to
-        # trace has failed and must be reported now, with the child's reason.
+        # Unexpected exit: the user's trace request failed; report the child's reason.
         with self._lock:
             expected = self._proc is not proc
             if not expected:
@@ -352,14 +337,12 @@ class MmapWatcher:
             if self._on_failure is not None:
                 self._on_failure(reason)
 
-    # ── inode → path resolution ──────────────────────────────────────
     def resolve_path(self, pid: int, addr: int) -> Path | None:
         """Resolve a mapping start address to the file behind it.
 
-        Inodes cannot identify a mapping here: a file mapped through mergerfs
-        faults on its backing file, so the kernel's inode never matches the
-        FUSE inode in /proc/<pid>/maps. The mapping start address does, and the
-        line that carries it also carries the path the process opened.
+        A mergerfs-mapped file faults on its backing file, so inodes never
+        match the FUSE inode in /proc/<pid>/maps; the start address does, and
+        its line carries the path the process opened.
         """
         with self._lock:
             cached = self._map_cache.get(pid)

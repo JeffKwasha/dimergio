@@ -44,7 +44,6 @@ def _resolve_data_path(args_data: str | None, pool) -> Path:
 
 
 def _get_default_pool() -> str | None:
-    """Get the pool path auto-detected from CWD, or None if not found."""
     pool = find_pool_for_cwd()
     if pool:
         return str(pool.mount)
@@ -332,8 +331,7 @@ def _branch_speed_class(pool, label: str) -> str:
 
 
 def _print_results(summary, pool) -> tuple[int, list[str]]:
-    """Render the post-move operations list, color-coded by destination branch.
-    Returns (succeeded, moved_pool_paths) for the operations that succeeded."""
+    """Render the post-move operations list; returns the moved pool paths."""
     succeeded, failed, _failed_list, operations, total_bytes = summary
     moved_paths: list[str] = []
     if not operations:
@@ -371,8 +369,7 @@ def _print_results(summary, pool) -> tuple[int, list[str]]:
 
 
 def _note_free_originals(pool, moved_paths: list[str]) -> None:
-    """After moves, note the redundant renamed originals left behind and
-    point at the command that can verify & free them later."""
+    """Point at the command that verifies and frees the renamed originals."""
     if not moved_paths:
         return
     ctx = PoolContext(pool)

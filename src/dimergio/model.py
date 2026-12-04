@@ -3,14 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Assumed SSD physical block / minimum read-granularity (bytes). NAND pages are
-# 4K-16K and erase blocks 128K-256K+, so 128K is a reasonable floor for the
-# smallest unit of physical cost a read can incur on a typical consumer SSD.
-# Used purely as a normalization floor for cost comparison (iowait-per-MB), not
-# a physical constant — tune per device if needed.
+# Normalization floor for iowait-per-MB cost comparison, not a physical constant.
 SSD_BLOCK_BYTES = 128 * 1024
 
-# Speed class → Rich color name, shared by every panel that color-codes branches.
 SPEED_COLORS = {"hdd": "blue", "ssd": "teal", "nvme": "green"}
 
 
@@ -19,8 +14,6 @@ def speed_color(speed_class: str) -> str:
 
 
 def effective_size_bytes(sz: int) -> int:
-    """Physical cost floor for comparison: file size rounded up to the SSD
-    block size, with a minimum of one block."""
     return max(SSD_BLOCK_BYTES, ((sz + SSD_BLOCK_BYTES - 1) // SSD_BLOCK_BYTES) * SSD_BLOCK_BYTES)
 
 
@@ -34,16 +27,14 @@ def fmt_bytes(b: int) -> str:
     return f"{b}B"
 
 
-# Relative throughput per tier, used for savings projection and move ordering.
 SPEED_WEIGHTS = {"nvme": 10, "ssd": 4, "hdd": 1}
 
 
 def speed_class_for(device: str, rotational: bool) -> str:
     """Tier for a branch's backing device.
 
-    The rotational flag is the trustworthy signal. Device names only separate
-    NVMe from other flash, since both report rotational=0. md arrays stay
-    conservative: the flag describes the array, not the disks under it.
+    The rotational flag is trustworthy; names only separate NVMe from other
+    flash (both report rotational=0). md arrays stay conservative.
     """
     if device.startswith("md"):
         return "hdd"
@@ -59,8 +50,8 @@ class Branch:
     rotational: bool      # True = HDD, False = SSD/NVMe
     total_bytes: int = 0
     free_bytes: int = 0
-    speed_class: str = "hdd"   # "nvme", "ssd", or "hdd"
-    speed_weight: int = 1      # relative throughput: hdd=1, ssd=4, nvme=10
+    speed_class: str = "hdd"
+    speed_weight: int = 1
 
     @property
     def label(self) -> str:
@@ -79,7 +70,7 @@ class Branch:
 @dataclass(slots=True)
 class Pool:
     mount: Path
-    name: str             # fsname from mount options (e.g. "GAMMAS")
+    name: str
     branches: list[Branch] = field(default_factory=list)
 
 
@@ -103,23 +94,20 @@ class FileAccumulator:
     first_seen: float = 0.0
     last_seen: float = 0.0
     iowait_debt: float = 0.0
-    target_branch_idx: int | None = None  # marks intent for SELECT mode
-    # Human-readable label (a symlink path when one points at this file), used
-    # for display only — ``path`` always stays the real file location.
+    target_branch_idx: int | None = None
+    # Display label (symlink rel path when one points here); ``path`` stays real.
     display_name: str = ""
 
     def observe(self, ts: float) -> None:
         self.observe_n(ts, 1)
 
     def observe_n(self, ts: float, n: int) -> None:
-        """Count ``n`` reads in one call (an mmap window is n faults)."""
         self.total_reads += n
         if not self.first_seen:
             self.first_seen = ts
         self.last_seen = ts
 
     def charge(self, seconds: float) -> None:
-        """Bill the I/O wait this file's reads caused in a closed window."""
         self.iowait_debt += seconds
 
 

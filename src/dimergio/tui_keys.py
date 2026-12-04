@@ -25,14 +25,9 @@ def _csiu_to_key(code: str) -> str:
 
 
 def normalize_key(seq: str) -> str:
-    """Normalize any terminal's escape-sequence dialect to the canonical
-    readchar key constants the handlers compare against.
-
-    Covers the common modes dimergio can be launched under: plain CSI arrows
-    (``\x1b[A``), application-cursor mode (SS3 ``\x1bOA``), xterm alternate
-    Home/End (``\x1b[1~``/``\x1b[4~``), modified arrows (``\x1b[1;5A``), and
-    the kitty keyboard protocol (CSI-u, e.g. ``\x1b[1;1A`` / ``\x1b[27u``).
-    Modifiers are stripped so Shift/Ctrl+arrow still navigates/sorts.
+    """Normalize a terminal escape-sequence dialect to the canonical readchar
+    key: plain CSI, SS3 application-cursor, xterm alternate Home/End, modified
+    arrows, kitty CSI-u; modifiers stripped so Shift/Ctrl+arrow still works.
     """
     if len(seq) < 3 or not seq.startswith("\x1b"):
         return seq
@@ -47,9 +42,6 @@ def normalize_key(seq: str) -> str:
         return _csiu_to_key(body[:-1])
     final = body[-1]
     if final in "ABCDHF":
-        # Arrows / Home / End, possibly with a parameter prefix (kitty
-        # ``\x1b[1;1A``, xterm ``\x1b[1;5A``, DEC ``\x1b[1A``) — the plain
-        # key is enough for navigation/sort.
         return "\x1b[" + final
     if final == "~":
         # ESC [ <num> [; <mod>] ~  (PageUp/Down, alternate Home/End).
@@ -66,8 +58,7 @@ def normalize_key(seq: str) -> str:
     return seq
 
 
-# terminfo capabilities whose sequences are mapped to the canonical keys.
-# Capability → canonical readchar key (the values in Keys.NAV etc.).
+# terminfo capability name → canonical key.
 _TERMINFO_KEY_CAPS = {
     "kcub1": "\x1b[D",   # cursor left
     "kcuf1": "\x1b[C",   # cursor right
@@ -112,16 +103,10 @@ def decode_terminfo_escapes(val: str) -> str:
 
 
 def terminfo_keymap() -> dict[str, str] | None:
-    """Resolve the current terminal's key sequences from its terminfo entry.
-
-    Broad compatibility: instead of assuming one escape-sequence dialect, we
-    ask ``infocmp`` what THIS terminal actually sends for each navigation key
-    and map those bytes onto the canonical keys the handlers compare against.
-
-    Returns ``{raw_sequence: canonical_key}``, or ``None`` when the lookup is
-    impossible (no ``TERM``, no ``infocmp``, unknown terminal) — in which case
-    the caller falls back to the built-in ``normalize_key`` dialect table,
-    which is kitty-compatible.
+    """Resolve this terminal's key sequences from its terminfo entry via
+    ``infocmp``, returning ``{raw_sequence: canonical_key}`` or ``None``
+    (no ``TERM``, no ``infocmp``, unknown terminal), in which case the caller
+    falls back to the built-in kitty-compatible ``normalize_key`` table.
     """
     term = os.environ.get("TERM", "")
     if not term or shutil.which("infocmp") is None:
@@ -154,12 +139,10 @@ def read_key(
     wait: Callable[[], bool],
     keymap: dict[str, str] | None = None,
 ) -> str | None:
-    """Assemble one keystroke from raw bytes without a blocking read after ESC.
-
-    A terminal sends a bare ESC for the Esc key, so waiting for a follow-up
-    byte forever swallows it and lets the next keypress complete a phantom
-    escape sequence. ``wait`` reports whether another byte is available within
-    the escape timeout; a lone ESC is returned as-is.
+    """Assemble one keystroke from raw bytes without a blocking read after
+    ESC: a lone ESC is the Esc key, and waiting for a follow-up byte forever
+    would swallow it into a phantom sequence, so ``wait`` bounds the escape
+    timeout.
     """
     ch = read()
     if not ch:
@@ -183,7 +166,6 @@ def read_key(
             if nxt:
                 seq += nxt
     else:
-        # CSI: consume parameters (digits/;) until the final byte.
         while wait():
             c = read()
             if not c:
@@ -198,11 +180,9 @@ def read_key(
 
 
 class Keys:
-    """Single source of truth for every interactive keybinding.
-
-    All key constants, lookup maps, and the on-screen help hints live here so
-    the handlers and the rendered legend can never drift apart. Built once per
-    session (needs ``readchar.key`` constants, imported lazily).
+    """Single source of truth for every interactive keybinding: constants,
+    lookup maps, and help hints live here so handlers and the rendered legend
+    cannot drift apart. Built once per session (needs readchar, lazy import).
     """
 
     def __init__(self) -> None:
@@ -222,13 +202,10 @@ class Keys:
         self.NAND = "M"
         self.MMAP = "m"
 
-        # Arrow keys navigate within a list, Left/Right re-sort whichever panel
-        # is focused, and Tab/Home/End switch focus between the two lists.
         self.FOCUS_TOGGLE = k.TAB
         self.FOCUS_PROCS = k.HOME
         self.FOCUS_FILES = k.END
 
-        # Arrow/paging keys → navigation verbs understood by apply_nav.
         self.NAV = {
             k.UP: "up",
             k.DOWN: "down",
@@ -236,12 +213,9 @@ class Keys:
             k.PAGE_DOWN: "page_down",
         }
 
-        # Sort columns cycled with Left/Right; order defines rotation.
         self.SORT = ("iowait_per_mb", "iowait", "reads")
         self.PROC_SORT = ("mmap", "reads", "iowait")
 
-        # Help hints rendered as panel subtitles. Kept next to the bindings so
-        # a change to a key forces a change to its documentation.
         self.BROWSE_HINT = (
             "↑↓:scroll  ←/→:sort  Tab:files/procs  Space:mark  "
             "Enter:review  -:clear  c:clear stats  s:show-exited  "
@@ -251,15 +225,10 @@ class Keys:
 
 
 def apply_nav(scroll: int, selected: int, n: int, max_vis: int, key: str) -> tuple[int, int]:
-    """Pure list navigation.
+    """Pure list navigation: new (scroll, selected) for ``n`` rows in a
+    ``max_vis`` window and a navigation verb from ``Keys.NAV``.
 
-    Returns the new (scroll, selected) given the current values, the total
-    number of rows ``n``, the visible window size ``max_vis`` and a navigation
-    verb from ``Keys.NAV``.
-
-    Unknown keys leave state unchanged. This is the single source of truth for
-    scrolling in both panels, so navigation behaves identically everywhere and
-    can be unit-tested without a terminal.
+    Unknown keys leave state unchanged.
     """
     if n <= 0:
         return 0, 0
