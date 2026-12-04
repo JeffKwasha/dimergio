@@ -481,27 +481,30 @@ BROWSE mode ────────────────────── B
 
 People may be named Claude; the vendor's product may not be used or
 credited anywhere in this repository — not as an author or committer
-identity, not in a trailer, message, content, ref name, or PR title and
-body. The gate blocks two things from one list: the company name — which
-survives any interface rename, because domains, emails, URLs, and package
-scopes carry it whatever the tool is called — and the current product
-markers (tool, sites, apps, model IDs). Other tools are not the subject
-of this gate. Enforcement is layered, and every layer runs the same
-program, `scripts/check-attribution.sh`:
+identity, not in a `Co-authored-by` credit trailer, not in content, not
+in a ref name. Message and PR prose are free: complaining that some model
+fucked up a file is fine, because GitHub only credits what it parses
+structurally, and that is exactly what the gate regexes. The gate blocks
+two things from one list: the company name — which survives any interface
+rename, because domains, emails, URLs, and package scopes carry it
+whatever the tool is called — and the current product markers (tool,
+sites, apps, model IDs). Other tools are not the subject of this gate.
+Enforcement is layered, and every layer runs the same program,
+`scripts/check-attribution.sh`:
 
 - **At commit time** — `.githooks/pre-commit` rejects an identity that
   trips the pattern list (including `-c user.name=...` overrides passed
   on the command line) and staged content that contains a match;
-  `.githooks/commit-msg` rejects a matching message. The commit object
-  is never created.
+  `.githooks/commit-msg` checks the message's credit trailers, not its
+  prose. The commit object is never created.
 - **At push time** — `.githooks/pre-push` re-checks the real commit
-  objects being pushed (identity, message, tree) plus the ref name, so
-  rebases, cherry-picks, and `--no-verify` cannot slip past the commit
-  hooks.
+  objects being pushed (identity, credit trailers, content) plus the
+  ref name, so rebases, cherry-picks, and `--no-verify` cannot slip past
+  the commit hooks.
 - **In CI** — `.github/workflows/attribution.yml` runs the same program
   on every push and pull request: the commit range, the checked-out
-  tree, the ref name, and the PR title and body. This layer cannot be
-  bypassed locally.
+  tree, the ref name, and the PR's credit trailers (title and body
+  prose stay free). This layer cannot be bypassed locally.
 
 Enable the hooks once per clone (already set in this checkout):
 

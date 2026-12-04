@@ -27,8 +27,8 @@ jobs:
           scripts/check-attribution.sh text "ref name" "$REF_NAME"
           if [ "$EVENT" = "pull_request" ]; then
             scripts/check-attribution.sh range "$BASE" "$PR_HEAD"
-            scripts/check-attribution.sh text "PR title" "$TITLE"
-            scripts/check-attribution.sh text "PR body" "$BODY"
+            printf '%s\n%s\n' "$TITLE" "$BODY" |
+              scripts/check-attribution.sh credits "PR"
           else
             scripts/check-attribution.sh range "$BEFORE" "$AFTER"
           fi

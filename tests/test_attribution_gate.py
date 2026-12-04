@@ -18,10 +18,11 @@ GATE = REPO / "scripts" / "check-attribution.sh"
 HOOKS = ("pre-commit", "commit-msg", "pre-push")
 
 NAME = "cl" "aude"  # a person — allowed everywhere
-DOMAIN = "anthr" "opic"  # the company — blocked everywhere
-TOOL = "cl" "aude" " c" "ode"  # today's product label — blocked
-FOOTER = "generated " "with"  # generator-credit structure — blocked
-NEW_TOOL = "B" "ob"  # a renamed interface — only the footer catches it
+DOMAIN = "anthr" "opic"  # the company — blocked in credits and content
+TOOL = "cl" "aude" " c" "ode"  # today's product label — blocked likewise
+MODEL = "cl" "aude" "-sonnet"  # a model ID — allowed in complaint prose
+FOOTER = "generated " "with"  # generator credit — blocked in content only
+NEW_TOOL = "B" "ob"  # a renamed interface — only the vendor email catches it
 ZERO = "0" * 40
 IDENT = ("Jeff K", "33035538+JeffKwasha@users.noreply.github.com")
 
@@ -47,13 +48,18 @@ def _rev(repo: Path, ref: str) -> str:
 
 
 def _gate(
-    repo: Path, *args: str, env: dict[str, str] | None = None, script: Path = GATE
+    repo: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    script: Path = GATE,
+    input: str | None = None,
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [str(script), *args],
         cwd=repo,
         capture_output=True,
         text=True,
+        input=input,
         env={**os.environ, **(env or {})},
     )
 
@@ -97,20 +103,35 @@ def test_blocked_email_fails(repo: Path):
     assert result.returncode != 0
 
 
-def test_blocked_message_fails(repo: Path):
-    _commit(repo, f"docs: a note about {TOOL}")
+def test_blocked_credit_trailer_fails(repo: Path):
+    _commit(repo, f"docs: a note\n\nCo-authored-by: Bot <bot@{DOMAIN}.com>")
     result = _gate(repo, "commit", "HEAD")
     assert result.returncode != 0
-    assert "message" in result.stderr
+    assert "credit" in result.stderr
 
 
-def test_only_the_vendor_is_banned_from_footers(repo: Path):
-    # Other tools' footers are allowed and must stay allowed.
+def test_complaint_prose_is_allowed(repo: Path):
+    # Messages are free expression: GitHub credits what it parses
+    # structurally, and that is all the gate reads.
+    _commit(repo, f"fixing some code that {MODEL} fucked up")
+    assert _gate(repo, "commit", "HEAD").returncode == 0
+    _commit(repo, "reverting this opus slop")
+    assert _gate(repo, "commit", "HEAD").returncode == 0
+    # Even the vendor's own footer is prose when it is prose.
+    _commit(repo, f"changes {FOOTER} {NAME}")
+    assert _gate(repo, "commit", "HEAD").returncode == 0
+
+
+def test_footers_are_free_in_prose_but_not_in_content(repo: Path):
+    # Other tools' footers are allowed everywhere.
     _commit(repo, f"changes {FOOTER} Qwen, opencode, or deepseek")
     assert _gate(repo, "commit", "HEAD").returncode == 0
-    # A footer naming this vendor fails even without the product label.
-    _commit(repo, f"changes {FOOTER} {NAME}")
+    # This vendor's footer in a file is still a credit — blocked.
+    (repo / "gen.txt").write_text(f"{FOOTER} {NAME}\n")
+    _git(repo, "add", ".")
+    _commit(repo, "record generator output")
     assert _gate(repo, "commit", "HEAD").returncode != 0
+    assert "gen.txt" in _gate(repo, "commit", "HEAD").stderr
 
 
 def test_renamed_interface_is_caught_by_its_vendor_email(repo: Path):
@@ -128,7 +149,13 @@ def test_a_person_named_claude_is_allowed(repo: Path):
     env = {"GIT_AUTHOR_NAME": f"{NAME} Smith", "GIT_AUTHOR_EMAIL": f"{NAME}@example.org"}
     result = _gate(repo, "staged", env=env)
     assert result.returncode == 0, result.stderr
-    _commit(repo, f"thanks to {NAME} for the review", env=env)
+    # A credit trailer naming the person passes the credit check too.
+    _commit(
+        repo,
+        f"thanks to {NAME} for the review\n\n"
+        f"Co-authored-by: {NAME} Smith <{NAME}@example.org>",
+        env=env,
+    )
     (repo / "notes.txt").write_text(f"reviewed by {NAME}\n")
     _git(repo, "add", ".")
     _commit(repo, "record the reviewer", env=env)
@@ -144,8 +171,28 @@ def test_blocked_content_fails(repo: Path):
     assert "sneaky.txt" in result.stderr
 
 
-def test_blocked_string_in_a_pr_title_fails(repo: Path):
-    result = _gate(repo, "text", "PR title", f"feat: by {DOMAIN}")
+def test_blocked_string_in_a_pr_body_trailer_fails(repo: Path):
+    result = _gate(
+        repo,
+        "credits",
+        "PR body",
+        input=f"looks fine\n\nCo-authored-by: Bot <bot@{DOMAIN}.com>\n",
+    )
+    assert result.returncode != 0
+    assert "credit" in result.stderr
+
+
+def test_pr_title_prose_is_allowed(repo: Path):
+    # PR prose goes through the credit check, which reads trailers only.
+    result = _gate(repo, "credits", "PR title", input=f"revert: {MODEL} slop\n")
+    assert result.returncode == 0, result.stderr
+    # Even the vendor's footer in the title is prose, not a credit.
+    result = _gate(repo, "credits", "PR title", input=f"docs: {FOOTER} {NAME}\n")
+    assert result.returncode == 0, result.stderr
+    # But the same words inside a parsed credit line are held strictly.
+    result = _gate(
+        repo, "credits", "PR body", input=f"Co-authored-by: {MODEL} <x@example.org>\n"
+    )
     assert result.returncode != 0
 
 
@@ -157,14 +204,14 @@ def test_fragments_are_not_flagged(repo: Path):
 
 
 def test_range_mode_checks_every_commit(repo: Path):
-    _commit(repo, f"bad {DOMAIN}")
+    _commit(repo, f"fix\n\nCo-authored-by: Bot <bot@{DOMAIN}.com>")
     assert _gate(repo, "range", "HEAD~1", "HEAD").returncode != 0
     assert _gate(repo, "range", "HEAD~1", "HEAD~1").returncode == 0
 
 
 def test_push_mode_reads_the_push_list(repo: Path):
     good = _rev(repo, "HEAD")
-    _commit(repo, f"bad {DOMAIN}")
+    _commit(repo, f"fix\n\nCo-authored-by: Bot <bot@{DOMAIN}.com>")
     bad = _rev(repo, "HEAD")
 
     def push(ref_line: str) -> subprocess.CompletedProcess:
@@ -178,7 +225,7 @@ def test_push_mode_reads_the_push_list(repo: Path):
 
     rejected = push(f"refs/heads/x {bad} refs/heads/x {good}\n")
     assert rejected.returncode != 0
-    assert "message" in rejected.stderr
+    assert "credit" in rejected.stderr
     accepted = push(f"refs/heads/x {good} refs/heads/x {good}\n")
     assert accepted.returncode == 0
     deletion = push(f"refs/heads/x {ZERO} refs/heads/x {good}\n")
@@ -250,4 +297,6 @@ def test_ci_workflow_runs_the_same_program():
     text = workflow.read_text()
     assert "check-attribution.sh" in text
     assert "pull_request" in text
-    assert "PR title" in text
+    # PR prose goes through the credit check; ref names through plain text.
+    assert 'check-attribution.sh credits "PR"' in text
+    assert 'text "ref name"' in text

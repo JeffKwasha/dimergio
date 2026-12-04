@@ -8,10 +8,11 @@
 #
 # Usage:
 #   check-attribution.sh staged              # pre-commit: identity + index
-#   check-attribution.sh commit <sha>...     # one commit: identity, message, tree
+#   check-attribution.sh commit <sha>...     # one commit: identity, credit trailers, tree
 #   check-attribution.sh range <old> <new>   # commits in old..new (all-zero old = new ref)
 #   check-attribution.sh push                # pre-push: reads <ref> <lsha> <ref> <rsha> lines
-#   check-attribution.sh text <label> <str>  # free text (commit message, PR title/body)
+#   check-attribution.sh text <label> <str>  # free text (ref name)
+#   check-attribution.sh credits <label>     # credit trailers on stdin; prose is free
 #   check-attribution.sh tree                # the index as checked out
 set -eu
 
@@ -98,12 +99,26 @@ check_idents() {
         check_text "commit identity"
 }
 
+# Only what GitHub parses as credit: Co-authored-by trailer lines. Message
+# and PR prose are free expression — complaints about models belong there —
+# and the gate reads exactly the structure a platform would credit.
+check_credits() { # $1 = label; message or PR text on stdin
+    label=$1
+    credits=$(
+        tr '[:upper:]' '[:lower:]' | while IFS= read -r line; do
+            case "$line" in
+                co-authored-by:*) printf '%s\n' "$line" ;;
+            esac
+        done
+    )
+    printf '%s\n' "$credits" | check_text "$label credit trailer"
+}
+
 check_commit() {
     sha=$1
     idents=$(git log -1 --format='%an <%ae>%n%cn <%ce>' "$sha")
     printf '%s\n' "$idents" | check_text "commit $sha identity"
-    msg=$(git log -1 --format='%s%n%b' "$sha")
-    printf '%s\n' "$msg" | check_text "commit $sha message"
+    git log -1 --format='%s%n%b' "$sha" | check_credits "commit $sha"
     check_content "$sha"
 }
 
@@ -129,7 +144,7 @@ check_range() {
 
 mode=${1:-}
 if [ -z "$mode" ]; then
-    fail "usage: check-attribution.sh staged|commit|range|push|text|tree"
+    fail "usage: check-attribution.sh staged|commit|range|push|text|credits|tree"
 fi
 shift
 
@@ -156,6 +171,9 @@ case "$mode" in
         ;;
     text)
         printf '%s\n' "$2" | check_text "$1"
+        ;;
+    credits)
+        check_credits "$1"
         ;;
     tree)
         check_content ""
