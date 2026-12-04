@@ -47,7 +47,10 @@ Dimergio's helper binaries — the fatrace capability copy and the optional
 `dimergio-mmap` tracer — live in the installed package's `bin/`. That makes
 them dimergio's own: `uv tool uninstall dimergio` removes them with the
 package, and an upgrade replaces the directory, after which dimergio prints
-the setup commands again the next time they are missing.
+the setup commands again the next time they are missing. A venv-level
+uninstall (`uv pip uninstall`, `pip uninstall`) removes only the package's
+recorded files and leaves `dimergio/bin/` behind — delete that directory
+yourself.
 
 The optional mmap tracer is built from source. Skip it if you only need
 fatrace reads; dimergio runs without it.
