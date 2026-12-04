@@ -30,7 +30,7 @@ benchmarking is performed. No assumptions are made about hardware latency.
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                       dimergio CLI                           │
-│  dimergio watch --pool /mnt/games --pid 12345 --sudo        │
+│  dimergio watch --pool /mnt/games --pid 12345                │
 └─────────────────────────────────────────────────────────────┘
          │
          ├── __init__.py      Package version (0.1.1)
@@ -52,14 +52,14 @@ benchmarking is performed. No assumptions are made about hardware latency.
 ### 3.1 Data Flow
 
 ```
-sudo -n fatrace                   ─── the permission check: the non-interactive
-    │                                spawn (skipped for root and --no-sudo)
-    │                                replaces any credential step; dimergio
-    │                                never prompts for a password and never
-    │                                writes sudoers itself. A sudo refusal logs
-    │                                the error plus a copy-pasteable grant
-    │                                command and exits non-zero without
-    │                                starting the TUI
+resolve fatrace                   ─── the capability copy at <package>/bin/fatrace
+    │                                first (default mode), compared
+    │                                byte-for-byte with /usr/sbin/fatrace — a
+    │                                stale copy logs the re-install command and
+    │                                exits — then PATH, then /usr/sbin; --sudo
+    │                                (opt-in) spawns `sudo -n` with the user's
+    │                                own grant instead; dimergio never prompts,
+    │                                never runs sudo -v, never writes sudoers
     ▼
 fatrace -f RW -u -t -p <pid>      ─── spawned and verified still running before
     │                                the TUI starts; an early death logs
@@ -167,8 +167,14 @@ consistent file tracking across branches that use different mount layouts.
 
 ### 5.1 Subprocess: fatrace
 
+The binary resolves in this order: the capability copy at
+`<package>/bin/fatrace` (default mode; compared byte-for-byte
+against `/usr/sbin/fatrace` first — a mismatch exits before the TUI), then
+`PATH`, then `/usr/sbin/fatrace`. With `--sudo` the command is prefixed
+`sudo -n`.
+
 ```
-/usr/sbin/fatrace -f RW -u -t -t
+<fatrace> -f RW -u -t -t
 ```
 
 | Flag | Purpose |
@@ -782,8 +788,10 @@ Options:
   --process NAME        Auto-quit when this process exits (matches /proc/<pid>/cmdline)
   --pid N               Auto-quit when this PID exits
   --mmap-pid N          Watch mmap page-fault reads of this PID (repeatable)
-  --sudo                Run fatrace via sudo. With --no-sudo the fatrace binary
-                        needs cap_sys_admin (fanotify) and cap_dac_read_search
+  --sudo                Opt-in: run fatrace via `sudo -n` with your own
+                        passwordless grant [default: off]. By default fatrace
+                        runs directly from the capability copy, which needs
+                        cap_sys_admin (fanotify) and cap_dac_read_search
                         (open_by_handle_at, without it every event resolves to
                         "(deleted)" and is dropped)
   --iowait-interval N   I/O wait sampling interval in ms [default: 10]

@@ -57,41 +57,58 @@ Set `DIMERGIO_MMAP_BIN` to use a tracer that is somewhere else on disk.
 
 fatrace is a runtime dependency, not something dimergio ships:
 [martinpitt/fatrace](https://github.com/martinpitt/fatrace), GPL-3.0, in the
-same class as mergerfs. The distro package covers everything dimergio invokes
-(`-f RW -u -t -t`, and 0.19+ resolves paths without `(deleted)`), so for the
-default `--sudo` mode it is enough:
+same class as mergerfs. Install the distro package — it is the source of the
+capability copy and works directly when run as root:
 
 ```bash
 sudo apt install fatrace
 ```
 
-A source build exists for two reasons: `--no-sudo` needs a capable binary you
-own (see Permissions), and pinning a commit picks fatrace's fixes ahead of its
-roughly yearly releases. The current pin was built 2026-11-16 from upstream
-main `46fbb7e`, 19 commits past 0.19.1 — first built to check fatrace's
-duplicate-`-t` timestamp semantics against the source rather than a stale man
-page. Rebuild it with:
+Then make the capability copy, next to the dimergio package rather than on
+any global PATH:
+
+```bash
+mkdir -p src/dimergio/bin # a source checkout; otherwise the installed package's bin/
+cp --reflink=auto /usr/sbin/fatrace src/dimergio/bin/fatrace
+chmod 0750 src/dimergio/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep src/dimergio/bin/fatrace
+```
+
+Only `setcap` needs sudo. `cp --reflink=auto` shares blocks where source and
+destination are on the same filesystem and copies otherwise (the file is
+~31 KB). Before the TUI starts, dimergio compares the copy byte-for-byte with
+`/usr/sbin/fatrace`: when an apt upgrade has moved the system binary on, the
+copy no longer matches, and dimergio logs the difference plus the re-install
+command above and exits.
+
+A from-source build is an alternative to the copy, not an addition: put the
+build on `PATH` (e.g. `~/.local/bin`) and do not create the copy — when a
+copy exists it takes precedence. Pinning a commit also picks fatrace's fixes
+ahead of its roughly yearly releases. The existing pin was built 2026-11-16
+from upstream main `46fbb7e`, 19 commits past 0.19.1 — first built to check
+fatrace's duplicate-`-t` timestamp semantics against the source rather than a
+stale man page:
 
 ```bash
 git clone https://github.com/martinpitt/fatrace
 git -C fatrace checkout 46fbb7e   # the pin; update it deliberately
 make -C fatrace
-sudo install -m 0750 fatrace/fatrace /usr/local/bin/fatrace
-sudo setcap cap_sys_admin,cap_dac_read_search+ep /usr/local/bin/fatrace
+install -m 0750 fatrace/fatrace ~/.local/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep ~/.local/bin/fatrace
 ```
 
-Install it somewhere the package manager does not own. Debug symbols are
-incidental, not a requirement: upstream's Makefile compiles with `-g` and
-nothing strips the result, while Debian's packaging runs `dh_strip`. dimergio
-never reads the symbols — `strip fatrace` before installing if you want the
-smaller binary, and keep them only for gdb backtraces of a crashing fatrace.
+Debug symbols are incidental, not a requirement: upstream's Makefile compiles
+with `-g` and nothing strips the result, while Debian's packaging runs
+`dh_strip`. dimergio never reads the symbols — `strip fatrace` before
+installing if you want the smaller binary, and keep them only for gdb
+backtraces of a crashing fatrace.
 
 ## Workflow
 
 **1. Observe** — run your program through dimergio:
 
 ```bash
-dimergio watch --pool /mnt/pool --data /mnt/pool/Data --pid 12345 --sudo
+dimergio watch --pool /mnt/pool --data /mnt/pool/Data --pid 12345
 ```
 
 dimergio spawns `fatrace -f RW -u -t -t`, samples `io_ticks` from
@@ -205,7 +222,7 @@ Commands:
 | `--data PATH` | pool root | Restrict tracking to files under this directory |
 | `--pid N` | — | Auto-stop when PID N exits |
 | `--process NAME` | — | Auto-stop when process NAME stops reading |
-| `--sudo` | on | Run fatrace via sudo; `--no-sudo` needs capabilities on the fatrace binary |
+| `--sudo` | off | Opt-in: run fatrace via `sudo -n` (bring your own passwordless grant); default runs directly with file capabilities |
 | `--iowait-interval N` | 10 | I/O wait sampling interval in ms |
 | `--verify` | — | SHA256-verify each file after copy |
 | `--no-interactive` | — | Headless mode (no TUI) |
@@ -309,11 +326,12 @@ Missing keys are filled from defaults — you only need to list overrides.
 
 ## Permissions
 
-fatrace needs privilege. Run dimergio with `--sudo` and a sudoers rule, or
-give the fatrace binary two file capabilities and pass `--no-sudo`:
+fatrace needs privilege. By default dimergio spawns it directly, so the
+privilege is either root or file capabilities on the capability copy that
+Install shows how to make next to the dimergio package:
 
 ```bash
-sudo setcap cap_sys_admin,cap_dac_read_search+ep /usr/local/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep src/dimergio/bin/fatrace
 ```
 
 `cap_sys_admin` lets fanotify start. `cap_dac_read_search` lets modern fatrace
@@ -334,24 +352,22 @@ execute it runs it with `cap_sys_admin` (near-root) and `cap_dac_read_search`
 for the `0750` rule — a capability binary must not be world-executable. A
 package-owned file is a poor host for another reason: an apt upgrade replaces
 the inode and the capability goes with it, so it must be re-applied after
-every upgrade. Keep the capable copy in a directory you own; under `--sudo`
-none of this applies, because the sudoers grant — not a file capability —
-provides the privilege.
+every upgrade. That is why dimergio's copy lives in its own package
+directory, off every PATH: mode `0750` there keeps the capability from being
+offered to every user on the machine.
 
-dimergio never prompts for a password and never modifies sudoers itself. With
-`--sudo` (and when not already root) it spawns fatrace as `sudo -n fatrace`
-(non-interactive), and that spawn is the permission check. If sudo refuses
-because your user has no grant, dimergio prints the error plus this
-copy-pasteable command and exits without starting the TUI:
+dimergio never prompts for a password, never runs `sudo -v`, and never
+modifies sudoers itself. In the default mode the spawn of fatrace is the
+permission check: a capability copy that no longer matches `/usr/sbin/fatrace`
+is refused before fatrace starts, and an unprivileged fanotify denial kills
+fatrace at startup — either way dimergio logs fatrace's own error plus the
+copy-pasteable fix and exits without starting the TUI.
 
-```bash
-echo '<user> ALL=(root) NOPASSWD: /usr/sbin/fatrace' | sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio
-```
-
-(`<user>` is your login, and the path is your fatrace binary, e.g. from
-`which fatrace`.) Run it once in your own terminal and all future runs are
-silent. dimergio also verifies fatrace actually started before launching the
-TUI and quits with fatrace's error output if it did not.
+`--sudo` is the opt-in variant for users who maintain their own passwordless
+sudo rule for fatrace. It spawns `sudo -n fatrace` (non-interactive — an
+interactive prompt while the TUI owns the tty can never be answered) and, if
+sudo declines, logs the error plus the capability-copy procedure — the default
+path — and exits. dimergio never prints a sudoers command for you to paste.
 
 The **target branch** must be writable by your user (or by root if
 using `--sudo`).
