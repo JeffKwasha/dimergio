@@ -104,13 +104,24 @@ def test_blocked_message_fails(repo: Path):
     assert "message" in result.stderr
 
 
-def test_renamed_interface_footer_fails(repo: Path):
-    # A label the gate has never seen: only generator-credit structure
-    # catches it, which is the point of keeping that pattern.
-    _commit(repo, f"changes {FOOTER} {NEW_TOOL}")
-    result = _gate(repo, "commit", "HEAD")
+def test_only_the_vendor_is_banned_from_footers(repo: Path):
+    # Other tools' footers are allowed and must stay allowed.
+    _commit(repo, f"changes {FOOTER} Qwen, opencode, or deepseek")
+    assert _gate(repo, "commit", "HEAD").returncode == 0
+    # A footer naming this vendor fails even without the product label.
+    _commit(repo, f"changes {FOOTER} {NAME}")
+    assert _gate(repo, "commit", "HEAD").returncode != 0
+
+
+def test_renamed_interface_is_caught_by_its_vendor_email(repo: Path):
+    # The label may be fresh; the vendor's email domain is not.
+    result = _gate(
+        repo,
+        "staged",
+        env={"GIT_AUTHOR_NAME": NEW_TOOL, "GIT_AUTHOR_EMAIL": f"x@{DOMAIN}.com"},
+    )
     assert result.returncode != 0
-    assert "message" in result.stderr
+    assert DOMAIN in result.stderr
 
 
 def test_a_person_named_claude_is_allowed(repo: Path):

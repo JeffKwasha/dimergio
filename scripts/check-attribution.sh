@@ -16,19 +16,18 @@
 set -eu
 
 # Single source of the patterns (lowercase; text checks fold case with tr,
-# content checks pass each as a fixed-string pattern). Three kinds in one
-# list: the company name — rename-proof, since domains, emails, URLs, and
-# package scopes carry it whatever the interface is called; today's
-# product labels; and generator footers, which are structure, not naming:
-# a person's name never produces one, so a renamed interface is still
-# caught even with a fresh label.
+# content checks pass each as a fixed-string pattern). Two kinds: the
+# company name — rename-proof, since domains, emails, URLs, and package
+# scopes carry it whatever the interface is called — and today's product
+# labels, hyphenated model IDs included. Other tools are deliberately
+# absent: only this vendor is banned, not AI usage in general.
 BLOCKED_LIST='anthropic
 claude code
-claude-code
+claude-
 claude.ai
 claude.com
 claude desktop
-generated with'
+generated with claude'
 
 self=$0
 case "$self" in

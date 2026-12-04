@@ -482,11 +482,12 @@ BROWSE mode ────────────────────── B
 People may be named Claude; the vendor's product may not be used or
 credited anywhere in this repository — not as an author or committer
 identity, not in a trailer, message, content, ref name, or PR title and
-body. The gate blocks three things from one list: the company name, the
-current product markers (tool, sites, apps), and generator footers — that
-last one is structure, not labeling, so a renamed interface does not slip
-through on a fresh name. Enforcement is layered, and every layer runs the
-same program, `scripts/check-attribution.sh`:
+body. The gate blocks two things from one list: the company name — which
+survives any interface rename, because domains, emails, URLs, and package
+scopes carry it whatever the tool is called — and the current product
+markers (tool, sites, apps, model IDs). Other tools are not the subject
+of this gate. Enforcement is layered, and every layer runs the same
+program, `scripts/check-attribution.sh`:
 
 - **At commit time** — `.githooks/pre-commit` rejects an identity that
   trips the pattern list (including `-c user.name=...` overrides passed
@@ -513,5 +514,5 @@ to name what it bans, so the running script is the one file exempt from
 the content rule (the exemption follows the script's own path, not a
 hardcoded entry, so it survives a rename). The tests build their fixtures
 from string fragments so no other file in the tree carries the patterns.
-A person named Claude passes on sight; the company, the product, and
-generator footers do not.
+A person named Claude passes on sight; the company and its product do
+not — whatever the interface ends up being called.
