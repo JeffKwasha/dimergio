@@ -1,11 +1,14 @@
-"""A sudo refusal during fatrace startup prints the grant command and exits non-zero.
+"""fatrace privilege resolution: the capability copy by default, sudo only on opt-in.
 
-dimergio never authenticates sudo itself: the sudo -n spawn is the
-permission check, and the copy-pasteable NOPASSWD command is printed for
-the user to run in their own terminal.
+Default mode spawns fatrace directly — no sudo anywhere — from the capability
+copy at <package>/bin/fatrace, which carries the file capabilities a direct
+spawn needs and therefore wins over PATH. The copy's privilege depends on it
+being current: a byte mismatch with /usr/sbin/fatrace (an apt upgrade) prints
+the re-install procedure and exits before any spawn. `--sudo` is opt-in, runs
+the user's own fatrace via `sudo -n`, and a refusal prints the copy procedure,
+never a sudoers command. dimergio never authenticates sudo itself.
 """
 
-import getpass
 import os
 import shutil
 import subprocess
@@ -14,6 +17,8 @@ from unittest import mock
 
 import pytest
 
+from dimergio import collector
+from dimergio.cli import build_parser
 from dimergio.collector import Collector
 from dimergio.model import Branch, Pool
 
@@ -59,17 +64,94 @@ def _stub_live_path(monkeypatch, *, proc=None):
     return run_calls, popen_calls
 
 
-def test_live_path_never_runs_sudo_v(tmp_path, monkeypatch):
+def _make_copy(monkeypatch, tmp_path, *, copy=b"fatrace-v2", system=b"fatrace-v2"):
+    """Put a capability copy and a system fatrace under test control."""
+    copy_path = tmp_path / "pkg" / "bin" / "fatrace"
+    copy_path.parent.mkdir(parents=True)
+    copy_path.write_bytes(copy)
+    system_path = tmp_path / "usr" / "sbin" / "fatrace"
+    system_path.parent.mkdir(parents=True)
+    system_path.write_bytes(system)
+    monkeypatch.setattr(collector, "FATRACE_COPY", copy_path)
+    monkeypatch.setattr(collector, "FATRACE_SYSTEM", system_path)
+    return copy_path
+
+
+def test_default_mode_spawns_the_copy_without_sudo(tmp_path, monkeypatch):
+    copy = _make_copy(monkeypatch, tmp_path)
+    _, popen_calls = _stub_live_path(monkeypatch)
+
+    _collector(tmp_path).run()
+
+    assert popen_calls[0][0] == str(copy)
+    assert "sudo" not in popen_calls[0]
+
+
+def test_default_mode_never_runs_sudo(tmp_path, monkeypatch):
     run_calls, popen_calls = _stub_live_path(monkeypatch)
 
-    _collector(tmp_path, use_sudo=True).run()
+    _collector(tmp_path).run()
 
     assert ["sudo", "-v"] not in run_calls
     assert ["sudo", "-v"] not in popen_calls
+    assert not any(cmd and cmd[0] == "sudo" for cmd in run_calls + popen_calls)
+
+
+def test_copy_wins_over_path(tmp_path, monkeypatch):
+    copy = _make_copy(monkeypatch, tmp_path)
+
+    cmd = _collector(tmp_path)._build_fatrace_cmd()
+
+    assert cmd[0] == str(copy)
+    assert cmd[1:3] == ["-f", "RW"]
+
+
+def test_stale_copy_exits_before_spawning(tmp_path, monkeypatch, capsys):
+    copy = _make_copy(monkeypatch, tmp_path, copy=b"fatrace-v2", system=b"fatrace-v3")
+    _, popen_calls = _stub_live_path(monkeypatch)
+
+    with pytest.raises(SystemExit) as exc:
+        _collector(tmp_path).run()
+
+    assert exc.value.code == 1
+    assert popen_calls == []
+    err = capsys.readouterr().err
+    assert "out of date" in err
+    assert f"cp --reflink=auto {collector.FATRACE_SYSTEM} {copy}" in err
+    assert f"sudo setcap cap_sys_admin,cap_dac_read_search+ep {copy}" in err
+
+
+def test_fresh_copy_spawns(tmp_path, monkeypatch):
+    _make_copy(monkeypatch, tmp_path)
+    _, popen_calls = _stub_live_path(monkeypatch)
+
+    _collector(tmp_path).run()
+
+    assert popen_calls, "fresh copy was not spawned"
+
+
+def test_missing_system_binary_skips_the_staleness_check(tmp_path, monkeypatch):
+    copy = _make_copy(monkeypatch, tmp_path, copy=b"fatrace-v2")
+    (tmp_path / "usr" / "sbin" / "fatrace").unlink()
+    _, popen_calls = _stub_live_path(monkeypatch)
+
+    _collector(tmp_path).run()
+
+    assert popen_calls[0][0] == str(copy)
+
+
+def test_sudo_mode_runs_the_granted_binary_not_the_copy(tmp_path, monkeypatch):
+    copy = _make_copy(monkeypatch, tmp_path)
+    _, popen_calls = _stub_live_path(monkeypatch)
+
+    _collector(tmp_path, use_sudo=True).run()
+
     assert popen_calls[0][:2] == ["sudo", "-n"]
+    assert popen_calls[0][2] == FATRACE
+    assert str(copy) not in popen_calls[0]
 
 
-def test_sudo_refusal_prints_grant_command(tmp_path, monkeypatch, capsys):
+def test_sudo_refusal_prints_the_copy_procedure(tmp_path, monkeypatch, capsys):
     _stub_live_path(
         monkeypatch,
         proc=_fake_proc(
@@ -85,11 +167,12 @@ def test_sudo_refusal_prints_grant_command(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "fatrace exited during startup with exit code 1" in err
     assert "sudo: a password is required" in err
-    assert f"ALL=(root) NOPASSWD: {FATRACE}" in err
-    assert "Run this once in your own terminal" in err
+    assert "setcap cap_sys_admin,cap_dac_read_search+ep" in err
+    assert "NOPASSWD" not in err
+    assert "ALL=(root)" not in err
 
 
-def test_fanotify_failure_prints_no_grant_command(tmp_path, monkeypatch, capfd):
+def test_fanotify_denial_prints_the_copy_procedure(tmp_path, monkeypatch, capsys):
     _stub_live_path(
         monkeypatch,
         proc=_fake_proc(
@@ -99,13 +182,28 @@ def test_fanotify_failure_prints_no_grant_command(tmp_path, monkeypatch, capfd):
     )
 
     with pytest.raises(SystemExit) as exc:
-        _collector(tmp_path, use_sudo=True).run()
+        _collector(tmp_path).run()
 
     assert exc.value.code == 1
-    captured = capfd.readouterr()
-    assert "fatrace exited during startup with exit code 1" in captured.err
-    assert "fanotify: Operation not permitted" in captured.err
-    assert "NOPASSWD" not in captured.err + captured.out
+    err = capsys.readouterr().err
+    assert "fanotify: Operation not permitted" in err
+    assert "setcap cap_sys_admin,cap_dac_read_search+ep" in err
+    assert "NOPASSWD" not in err
+
+
+def test_unrelated_startup_death_prints_no_procedure(tmp_path, monkeypatch, capsys):
+    _stub_live_path(
+        monkeypatch,
+        proc=_fake_proc(exit_code=1, stderr_lines=[b"fatrace: unknown option\n"]),
+    )
+
+    with pytest.raises(SystemExit):
+        _collector(tmp_path).run()
+
+    err = capsys.readouterr().err
+    assert "fatrace: unknown option" in err
+    assert "setcap" not in err
+    assert "NOPASSWD" not in err
 
 
 def test_build_fatrace_cmd_prints_nothing(tmp_path, monkeypatch, capfd):
@@ -121,17 +219,11 @@ def test_build_fatrace_cmd_prints_nothing(tmp_path, monkeypatch, capfd):
     assert cmd[2] == FATRACE
 
 
-def test_grant_command_names_the_invoking_user(tmp_path, monkeypatch, capsys):
-    _stub_live_path(
-        monkeypatch,
-        proc=_fake_proc(
-            exit_code=1,
-            stderr_lines=[b"sudo: sorry, user x is not allowed to run fatrace\n"],
-        ),
-    )
+def test_sudo_is_opt_in(capsys):
+    parser = build_parser()
 
+    assert parser.parse_args(["watch"]).sudo is False
+    assert parser.parse_args(["watch", "--sudo"]).sudo is True
     with pytest.raises(SystemExit):
-        _collector(tmp_path, use_sudo=True).run()
-
-    err = capsys.readouterr().err
-    assert f"echo '{getpass.getuser()} ALL=(root) NOPASSWD: {FATRACE}'" in err
+        parser.parse_args(["watch", "--no-sudo"])
+    capsys.readouterr()

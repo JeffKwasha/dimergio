@@ -2,10 +2,10 @@
 
 fatrace prints hour:minute:second.microsecond with one -t and epoch seconds
 with two. The parser reads epoch seconds, so the duplicate -t is required.
-The binary on PATH wins over the distro path, so a local build or a setcap
-install works without root-owned /usr/sbin. Under sudo the command is
-prefixed `sudo -n`: an interactive prompt while the TUI owns the tty can
-never be answered.
+Without the capability copy (test_fatrace_privilege) the binary on PATH wins
+over the distro path, so a local build works. Under the opt-in `--sudo` the
+command is prefixed `sudo -n`: an interactive prompt while the TUI owns the
+tty can never be answered.
 """
 
 from pathlib import Path
