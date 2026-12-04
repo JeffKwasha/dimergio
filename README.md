@@ -476,3 +476,42 @@ BROWSE mode ────────────────────── B
   inotify watches.
 - **automatic balancing?** — The user always reviews and confirms
   migrations. dimergio is an assistant, not an autonomous balancer.
+
+## Attribution
+
+People may be named Claude; the vendor's product may not be used or
+credited anywhere in this repository — not as an author or committer
+identity, not in a trailer, message, content, ref name, or PR title and
+body. The gate blocks three things from one list: the company name, the
+current product markers (tool, sites, apps), and generator footers — that
+last one is structure, not labeling, so a renamed interface does not slip
+through on a fresh name. Enforcement is layered, and every layer runs the
+same program, `scripts/check-attribution.sh`:
+
+- **At commit time** — `.githooks/pre-commit` rejects an identity that
+  trips the pattern list (including `-c user.name=...` overrides passed
+  on the command line) and staged content that contains a match;
+  `.githooks/commit-msg` rejects a matching message. The commit object
+  is never created.
+- **At push time** — `.githooks/pre-push` re-checks the real commit
+  objects being pushed (identity, message, tree) plus the ref name, so
+  rebases, cherry-picks, and `--no-verify` cannot slip past the commit
+  hooks.
+- **In CI** — `.github/workflows/attribution.yml` runs the same program
+  on every push and pull request: the commit range, the checked-out
+  tree, the ref name, and the PR title and body. This layer cannot be
+  bypassed locally.
+
+Enable the hooks once per clone (already set in this checkout):
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The pattern list lives only in `scripts/check-attribution.sh` — a ban has
+to name what it bans, so the running script is the one file exempt from
+the content rule (the exemption follows the script's own path, not a
+hardcoded entry, so it survives a rename). The tests build their fixtures
+from string fragments so no other file in the tree carries the patterns.
+A person named Claude passes on sight; the company, the product, and
+generator footers do not.

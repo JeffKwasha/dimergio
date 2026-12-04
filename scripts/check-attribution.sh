@@ -1,5 +1,5 @@
 #!/bin/sh
-# Attribution gate: the single source of the blocklist.
+# Attribution gate: the single source of the blocked patterns.
 #
 # Every layer (commit hooks, push hook, CI) runs this program. It is the one
 # file exempt from its own content rule — the exemption follows the running
@@ -15,9 +15,20 @@
 #   check-attribution.sh tree                # the index as checked out
 set -eu
 
-# Single source of the blocked strings (lowercase; text checks fold case
-# with tr, content checks pass each as a fixed-string pattern).
-BLOCKED_LIST='anthropic claude'
+# Single source of the patterns (lowercase; text checks fold case with tr,
+# content checks pass each as a fixed-string pattern). Three kinds in one
+# list: the company name — rename-proof, since domains, emails, URLs, and
+# package scopes carry it whatever the interface is called; today's
+# product labels; and generator footers, which are structure, not naming:
+# a person's name never produces one, so a renamed interface is still
+# caught even with a fresh label.
+BLOCKED_LIST='anthropic
+claude code
+claude-code
+claude.ai
+claude.com
+claude desktop
+generated with'
 
 self=$0
 case "$self" in
@@ -42,19 +53,23 @@ fail() {
 check_text() { # $1 = label; content on stdin
     label=$1
     lc=$(cat | tr '[:upper:]' '[:lower:]')
-    for tok in $BLOCKED_LIST; do
+    while IFS= read -r tok; do
         case "$lc" in
-            *"$tok"*) fail "$label contains a blocked string" ;;
+            *"$tok"*) fail "$label contains a blocked string: $tok" ;;
         esac
-    done
+    done <<PATTERNS
+$BLOCKED_LIST
+PATTERNS
 }
 
 check_content() { # $1 = tree-ish, empty = the index
     tree=$1
     set --
-    for tok in $BLOCKED_LIST; do
+    while IFS= read -r tok; do
         set -- "$@" -e "$tok"
-    done
+    done <<PATTERNS
+$BLOCKED_LIST
+PATTERNS
     set +e
     if [ -n "$tree" ]; then
         if [ -n "$self_rel" ]; then

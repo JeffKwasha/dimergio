@@ -1,9 +1,9 @@
-"""The attribution gate: no commit may credit the blocked parties.
+"""The attribution gate: the vendor and its product never appear; names may.
 
 The gate is scripts/check-attribution.sh, driven by .githooks/* locally and
 .github/workflows/attribution.yml in CI. Fixtures assemble the blocked
 strings from fragments so this file itself stays clean under the gate's own
-content rule.
+content rule; a person named NAME is the allowed case.
 """
 
 import os
@@ -17,8 +17,11 @@ REPO = Path(__file__).resolve().parents[1]
 GATE = REPO / "scripts" / "check-attribution.sh"
 HOOKS = ("pre-commit", "commit-msg", "pre-push")
 
-NAME = "cl" "aude"
-DOMAIN = "anthr" "opic"
+NAME = "cl" "aude"  # a person — allowed everywhere
+DOMAIN = "anthr" "opic"  # the company — blocked everywhere
+TOOL = "cl" "aude" " c" "ode"  # today's product label — blocked
+FOOTER = "generated " "with"  # generator-credit structure — blocked
+NEW_TOOL = "B" "ob"  # a renamed interface — only the footer catches it
 ZERO = "0" * 40
 IDENT = ("Jeff K", "33035538+JeffKwasha@users.noreply.github.com")
 
@@ -79,13 +82,13 @@ def test_clean_commit_passes(repo: Path):
 
 
 def test_blocked_author_fails_before_the_object_exists(repo: Path):
-    result = _gate(repo, "staged", env={"GIT_AUTHOR_NAME": NAME})
+    result = _gate(repo, "staged", env={"GIT_AUTHOR_NAME": TOOL})
     assert result.returncode != 0
     assert "blocked" in result.stderr
 
 
 def test_blocked_committer_fails(repo: Path):
-    result = _gate(repo, "staged", env={"GIT_COMMITTER_NAME": NAME})
+    result = _gate(repo, "staged", env={"GIT_COMMITTER_EMAIL": f"x@{DOMAIN}.com"})
     assert result.returncode != 0
 
 
@@ -95,14 +98,34 @@ def test_blocked_email_fails(repo: Path):
 
 
 def test_blocked_message_fails(repo: Path):
-    _commit(repo, f"docs: a note about {NAME}")
+    _commit(repo, f"docs: a note about {TOOL}")
     result = _gate(repo, "commit", "HEAD")
     assert result.returncode != 0
     assert "message" in result.stderr
 
 
+def test_renamed_interface_footer_fails(repo: Path):
+    # A label the gate has never seen: only generator-credit structure
+    # catches it, which is the point of keeping that pattern.
+    _commit(repo, f"changes {FOOTER} {NEW_TOOL}")
+    result = _gate(repo, "commit", "HEAD")
+    assert result.returncode != 0
+    assert "message" in result.stderr
+
+
+def test_a_person_named_claude_is_allowed(repo: Path):
+    env = {"GIT_AUTHOR_NAME": f"{NAME} Smith", "GIT_AUTHOR_EMAIL": f"{NAME}@example.org"}
+    result = _gate(repo, "staged", env=env)
+    assert result.returncode == 0, result.stderr
+    _commit(repo, f"thanks to {NAME} for the review", env=env)
+    (repo / "notes.txt").write_text(f"reviewed by {NAME}\n")
+    _git(repo, "add", ".")
+    _commit(repo, "record the reviewer", env=env)
+    assert _gate(repo, "commit", "HEAD").returncode == 0
+
+
 def test_blocked_content_fails(repo: Path):
-    (repo / "sneaky.txt").write_text(f"written by {NAME}\n")
+    (repo / "sneaky.txt").write_text(f"written by {TOOL}\n")
     _git(repo, "add", ".")
     _commit(repo, "innocent subject")
     result = _gate(repo, "commit", "HEAD")
@@ -111,7 +134,7 @@ def test_blocked_content_fails(repo: Path):
 
 
 def test_blocked_string_in_a_pr_title_fails(repo: Path):
-    result = _gate(repo, "text", "PR title", f"feat: by {NAME}")
+    result = _gate(repo, "text", "PR title", f"feat: by {DOMAIN}")
     assert result.returncode != 0
 
 
