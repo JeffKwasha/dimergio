@@ -40,6 +40,11 @@ def _proc_io_read_bytes(pid: int) -> int:
     return 0
 
 
+# dimergio's own bin/, beside this package: the same place the fatrace
+# capability copy lives, so one uninstall removes both binaries.
+_PACKAGE_BIN = Path(__file__).resolve().parent / "bin"
+
+
 class MmapWatcher:
     """Detect mmap (page-fault) reads that fanotify/fatrace never see.
 
@@ -85,11 +90,14 @@ class MmapWatcher:
         """Locate the tracer, but never let an environment variable pick a
         binary that root would then execute."""
         override = os.environ.get("DIMERGIO_MMAP_BIN")
-        candidate = override or shutil.which("dimergio-mmap")
+        package = _PACKAGE_BIN / "dimergio-mmap"
+        candidate = override or (str(package) if package.is_file() else None)
+        if candidate is None:
+            candidate = shutil.which("dimergio-mmap")
         if candidate is None:
             self.last_error = (
                 "dimergio-mmap not found: build it with "
-                "`make -C src/dimergio/bpf && sudo make -C src/dimergio/bpf install`"
+                "`make -C src/dimergio/bpf install`"
             )
             return None
         if not os.access(candidate, os.X_OK):

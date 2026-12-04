@@ -8,11 +8,15 @@ tracer subprocess protocol — without needing a real kernel.
 
 import io
 import os
+import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import pytest
 
 import dimergio.mmap as mm
 from dimergio.mmap import MmapWatcher
@@ -372,12 +376,63 @@ def test_requested_stop_is_not_a_failure(tmp_path):
     assert failures == []
 
 
-def test_missing_tracer_says_how_to_build_it(monkeypatch):
+def test_missing_tracer_says_how_to_build_it(monkeypatch, tmp_path):
     monkeypatch.delenv("DIMERGIO_MMAP_BIN", raising=False)
+    monkeypatch.setattr(mm, "_PACKAGE_BIN", tmp_path)
     monkeypatch.setattr(mm.shutil, "which", lambda name: None)
     w = MmapWatcher(path_ok=lambda p: True)
     assert w.enable(101, lambda *a: None) is False
-    assert "make -C src/dimergio/bpf" in (w.last_error or "")
+    assert "make -C src/dimergio/bpf install" in (w.last_error or "")
+
+
+def test_package_bin_wins_over_path(monkeypatch, tmp_path):
+    tracer = _script(tmp_path, "dimergio-mmap", "import time\n")
+    monkeypatch.delenv("DIMERGIO_MMAP_BIN", raising=False)
+    monkeypatch.setattr(mm, "_PACKAGE_BIN", tmp_path)
+    monkeypatch.setattr(mm.shutil, "which", lambda name: "/usr/local/bin/dimergio-mmap")
+    w = MmapWatcher(path_ok=lambda p: True)
+    assert w._find_binary() == str(tracer)
+
+
+def test_env_override_wins_over_package_bin(monkeypatch, tmp_path):
+    tracer = _script(tmp_path, "elsewhere", "import time\n")
+    package_tracer = _script(tmp_path, "dimergio-mmap", "import time\n")
+    monkeypatch.setenv("DIMERGIO_MMAP_BIN", str(tracer))
+    monkeypatch.setattr(mm, "_PACKAGE_BIN", tmp_path)
+    w = MmapWatcher(path_ok=lambda p: True)
+    assert w._find_binary() == str(tracer)
+    assert package_tracer != tracer
+
+
+def test_make_install_writes_into_the_package_bin(tmp_path):
+    if shutil.which("make") is None:
+        pytest.skip("make not installed")
+    bpf = Path(mm.__file__).resolve().parent / "bpf"
+    work = tmp_path / "bpf"
+    work.mkdir()
+    for name in ("Makefile", "mmap_tracer.c", "mmap_tracer.bpf.c"):
+        shutil.copy(bpf / name, work / name)
+    fake_btf = tmp_path / "vmlinux"
+    fake_btf.touch()
+    for name in ("vmlinux.h", "mmap_tracer.bpf.o", "mmap_tracer.skel.h", "dimergio-mmap"):
+        (work / name).touch()
+
+    def run(*args):
+        return subprocess.run(
+            ["make", "-n", "-C", str(work), f"VMLINUX={fake_btf}", *args],
+            capture_output=True,
+            text=True,
+        )
+
+    install = run("install")
+    assert install.returncode == 0, install.stderr
+    assert f"install -m 0750 dimergio-mmap {work.parent}/bin/dimergio-mmap" in install.stdout
+    assert "/usr/local" not in install.stdout
+    sudo_lines = [line for line in install.stdout.splitlines() if "sudo" in line]
+    assert sudo_lines and all("echo" in line for line in sudo_lines)
+    uninstall = run("uninstall")
+    assert uninstall.returncode == 0, uninstall.stderr
+    assert f"rm -f {work.parent}/bin/dimergio-mmap" in uninstall.stdout
 
 
 def test_root_refuses_a_writable_tracer(monkeypatch, tmp_path):

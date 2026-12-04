@@ -517,9 +517,11 @@ the inode back to a path via `/proc/<pid>/maps` (cached per pid) and folds each
 fault into the normal accumulation pipeline (per-file reads + iowait share,
 sampler event counts, PID stats).
 
-The tracer is built from `src/dimergio/bpf` (C sources, Makefile) and installed
-on `PATH` as `dimergio-mmap`. `DIMERGIO_MMAP_BIN` overrides the lookup. Build
-products are not tracked in git.
+The tracer is built from `src/dimergio/bpf` (C sources and Makefile, shipped
+as package data) and `make install` puts it in the package's `bin/` beside
+the fatrace copy — one dimergio-owned location, removed with an uninstall,
+nothing under `/usr/local/bin`. Lookup order: `DIMERGIO_MMAP_BIN`, the
+package copy, then `PATH`. Build products are not tracked in git.
 
 Privileges: the tracer needs `cap_bpf` and `cap_perfmon`, not `cap_sys_admin`
 (5.8 and later semantics). fatrace needs `cap_sys_admin` for `fanotify_init`

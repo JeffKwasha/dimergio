@@ -223,25 +223,12 @@ FATRACE_SYSTEM = Path("/usr/sbin/fatrace")
 
 
 def _fatrace_copy_is_stale() -> bool:
-    """True when the copy no longer matches the system fatrace.
-
-    `cp -p` carries size and modification date over, and no package update
-    leaves both unchanged, so drift means the copy is outdated code about to
-    run under file capabilities.
-    """
     copy = FATRACE_COPY.stat()
     system = FATRACE_SYSTEM.stat()
     return (copy.st_size, copy.st_mtime_ns) != (system.st_size, system.st_mtime_ns)
 
 
 def _fatrace_binary() -> str:
-    """Resolve fatrace for a direct run: the capability copy first.
-
-    The copy carries the file capabilities a direct spawn needs, so it wins
-    over PATH. Its privilege depends on it being current, so a stale copy is
-    refused with the re-install procedure instead of running outdated code
-    under elevated privilege.
-    """
     if not FATRACE_COPY.is_file():
         return shutil.which("fatrace") or str(FATRACE_SYSTEM)
     if FATRACE_SYSTEM.is_file() and _fatrace_copy_is_stale():

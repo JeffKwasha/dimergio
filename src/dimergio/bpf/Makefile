@@ -18,8 +18,17 @@ BPFTOOL ?= $(shell command -v bpftool 2>/dev/null || echo /usr/sbin/bpftool)
 CC ?= cc
 PKG_CONFIG ?= pkg-config
 
-PREFIX ?= /usr/local
+# Where dimergio looks for the tracer: the installed package's own bin/,
+# beside this Makefile's package directory (works from a checkout and from
+# site-packages alike), so an uninstall removes it with the package.
+# There is no DESTDIR/PREFIX here on purpose — the tracer is not a system
+# binary, and dimergio's root execution is guarded by ownership checks that
+# a system-wide, group-writable location would complicate.
+BIN := $(abspath $(dir $(abspath $(lastword $(MAKEFILE_LIST))))../bin)
+
 VMLINUX ?= /sys/kernel/btf/vmlinux
+
+.PHONY: all clean install uninstall
 
 ARCH := $(shell uname -m)
 ifeq ($(ARCH),x86_64)
@@ -57,8 +66,13 @@ dimergio-mmap: mmap_tracer.c mmap_tracer.skel.h
 	$(CC) $(CFLAGS) -o $@ mmap_tracer.c $(LIBS)
 
 install: dimergio-mmap
-	install -d $(DESTDIR)$(PREFIX)/bin
-	install -m 0750 dimergio-mmap $(DESTDIR)$(PREFIX)/bin/dimergio-mmap
+	install -d -m 0750 $(BIN)
+	install -m 0750 dimergio-mmap $(BIN)/dimergio-mmap
+	@echo "Installed $(BIN)/dimergio-mmap"
+	@echo "Grant it: sudo setcap cap_bpf,cap_perfmon+ep $(BIN)/dimergio-mmap"
+
+uninstall:
+	rm -f $(BIN)/dimergio-mmap
 
 clean:
 	rm -f dimergio-mmap mmap_tracer mmap_tracer.bpf.o mmap_tracer.skel.h vmlinux.h

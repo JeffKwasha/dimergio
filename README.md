@@ -40,18 +40,32 @@ from actual observation.
 ## Install
 
 ```bash
-uv pip install -e .
+uv tool install .
 ```
 
-The optional mmap tracer is built from source and installed on `PATH`. Skip it
-if you only need fatrace reads; dimergio runs without it.
+Dimergio's helper binaries — the fatrace capability copy and the optional
+`dimergio-mmap` tracer — live in the installed package's `bin/`. That makes
+them dimergio's own: `uv tool uninstall dimergio` removes them with the
+package, and an upgrade replaces the directory, after which dimergio prints
+the setup commands again the next time they are missing.
+
+The optional mmap tracer is built from source. Skip it if you only need
+fatrace reads; dimergio runs without it.
 
 ```bash
-make -C src/dimergio/bpf
-sudo make -C src/dimergio/bpf install
+make -C src/dimergio/bpf install
 ```
 
-Set `DIMERGIO_MMAP_BIN` to use a tracer that is somewhere else on disk.
+`make install` builds the tracer and places it beside the fatrace copy —
+nothing in `/usr/local/bin`, no sudo — then prints the `setcap` command to
+run. Set `DIMERGIO_MMAP_BIN` to use a tracer that is somewhere else on disk.
+
+For developers working on dimergio itself, an editable install keeps the
+package in the checkout:
+
+```bash
+uv pip install -e .
+```
 
 ### fatrace
 
@@ -64,14 +78,15 @@ capability copy and works directly when run as root:
 sudo apt install fatrace
 ```
 
-Then make the capability copy, next to the dimergio package rather than on
-any global PATH:
+Then make the capability copy inside the installed package's `bin/` — off
+every global PATH. dimergio prints these commands with your install's exact
+path whenever a run needs the copy and does not have it:
 
 ```bash
-mkdir -p src/dimergio/bin # a source checkout; otherwise the installed package's bin/
-cp --reflink=auto -p /usr/sbin/fatrace src/dimergio/bin/fatrace
-chmod 0750 src/dimergio/bin/fatrace
-sudo setcap cap_sys_admin,cap_dac_read_search+ep src/dimergio/bin/fatrace
+mkdir -p <package>/bin
+cp --reflink=auto -p /usr/sbin/fatrace <package>/bin/fatrace
+chmod 0750 <package>/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep <package>/bin/fatrace
 ```
 
 Only `setcap` needs sudo. `cp --reflink=auto` shares blocks where source and
@@ -341,7 +356,8 @@ turn an event handle back into a path through `open_by_handle_at`. With only
 the first, every event prints `(deleted)` and dimergio drops it, because the
 parser needs a path.
 
-The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep /usr/local/bin/dimergio-mmap`.
+The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep <package>/bin/dimergio-mmap`
+(the path `make install` prints).
 `cap_sys_admin` is unnecessary on 6.1 and later. Keep both binaries at mode
 `0750` so the capability is not offered to every user on the machine, and
 re-apply the capability after any copy, `chown`, or rebuild: the kernel strips
