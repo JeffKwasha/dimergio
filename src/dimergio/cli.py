@@ -429,8 +429,9 @@ def build_parser() -> argparse.ArgumentParser:
     wp.add_argument("--pid", type=int, help="Auto-quit when this PID exits")
     wp.add_argument("--mmap-pid", type=int, action="append", default=[],
                     help="Watch mmap page-fault reads of this PID (repeatable; needs dimergio-mmap)")
-    wp.add_argument("--no-sudo", dest="sudo", action="store_false",
-                    help="Run fatrace without sudo (needs cap_sys_admin,cap_dac_read_search on the fatrace binary)")
+    wp.add_argument("--sudo", action="store_true",
+                    help="Run fatrace via sudo -n (needs your own passwordless grant; "
+                         "default: direct spawn with file capabilities)")
     wp.add_argument("--iowait-interval", type=int, default=10,
                     help="I/O wait sampling interval in ms (default: 10 = 100Hz)")
     wp.add_argument("--verify", action="store_true",
@@ -460,7 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--all", action="store_true", help="Undo all migrations")
 
     parser.set_defaults(
-        sudo=True,
+        sudo=False,
         pool=default_pool,
         data=None,
         process=None,

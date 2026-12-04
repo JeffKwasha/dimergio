@@ -218,25 +218,47 @@ class IOWaitSampler:
             self._on_charge(charges)
 
 
+FATRACE_COPY = Path(__file__).resolve().parent / "bin" / "fatrace"
+FATRACE_SYSTEM = Path("/usr/sbin/fatrace")
+
+
 def _fatrace_binary() -> str:
-    return shutil.which("fatrace") or "/usr/sbin/fatrace"
+    """Resolve fatrace for a direct run: the capability copy first.
+
+    The copy carries the file capabilities a direct spawn needs, so it wins
+    over PATH. Its privilege depends on it being current, so a copy that no
+    longer matches the system fatrace is refused with the re-install
+    procedure instead of running outdated code under elevated privilege.
+    """
+    if not FATRACE_COPY.is_file():
+        return shutil.which("fatrace") or str(FATRACE_SYSTEM)
+    if FATRACE_SYSTEM.is_file() and FATRACE_COPY.read_bytes() != FATRACE_SYSTEM.read_bytes():
+        _print_copy_command(
+            sys.stderr,
+            f"dimergio's fatrace copy is out of date — {FATRACE_SYSTEM} has "
+            "changed (an apt upgrade?). Re-install it:",
+        )
+        sys.exit(1)
+    return str(FATRACE_COPY)
 
 
-def _print_grant_command(file=None) -> None:
-    import getpass
+def _sudo_fatrace_binary() -> str:
+    """fatrace for --sudo: PATH then distro, never the capability copy.
 
-    if file is None:
-        file = sys.stderr
-    user = getpass.getuser()
-    fatrace = _fatrace_binary()
+    A user's sudo grant names their own fatrace path; the copy would only
+    ever be refused by sudo.
+    """
+    return shutil.which("fatrace") or str(FATRACE_SYSTEM)
+
+
+def _print_copy_command(file, lead: str) -> None:
+    copy = FATRACE_COPY
     print(
-        "\ndimergio needs a passwordless grant for fatrace. "
-        "Run this once in your own terminal:",
-        file=file,
-    )
-    print(
-        f"  echo '{user} ALL=(root) NOPASSWD: {fatrace}' | "
-        f"sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio\n",
+        f"\n{lead}\n"
+        f"  mkdir -p {copy.parent}\n"
+        f"  cp --reflink=auto {FATRACE_SYSTEM} {copy}\n"
+        f"  chmod 0750 {copy}\n"
+        f"  sudo setcap cap_sys_admin,cap_dac_read_search+ep {copy}\n",
         file=file,
     )
 
@@ -401,9 +423,10 @@ class Collector:
 
     def _build_fatrace_cmd(self) -> list[str]:
         """Construct the fatrace command line (single source of truth)."""
-        fatrace = _fatrace_binary()
+        use_sudo = self.use_sudo and os.geteuid() != 0
+        fatrace = _sudo_fatrace_binary() if use_sudo else _fatrace_binary()
         cmd = [fatrace, "-f", "RW", "-u", "-t", "-t"]
-        if self.use_sudo and os.geteuid() != 0:
+        if use_sudo:
             # An interactive sudo prompt started while the TUI owns the tty
             # is unreachable and its termios restore kills the TUI's keyboard
             # input (the same hazard mmap.py documents).
@@ -476,10 +499,21 @@ class Collector:
             f"fatrace exited during startup with exit code {code}{detail}",
             file=sys.stderr,
         )
-        # sudo authors its refusals with a "sudo:" prefix; only those mean the
-        # grant command is the fix (a fanotify denial is not).
+        # sudo authors its refusals with a "sudo:" prefix; an unprivileged
+        # direct spawn dies in fanotify. Both mean the capability copy is the
+        # fix — other deaths (bad option, crash) need no procedure.
         if any("sudo:" in line for line in self._fatrace_stderr):
-            _print_grant_command(file=sys.stderr)
+            _print_copy_command(
+                sys.stderr,
+                "sudo declined to run fatrace. The default mode needs no "
+                "grant — make the capability copy instead and drop --sudo:",
+            )
+        elif any("fanotify" in line for line in self._fatrace_stderr):
+            _print_copy_command(
+                sys.stderr,
+                "dimergio needs the capability copy to run fatrace "
+                "unprivileged — make it once in your own terminal:",
+            )
         sys.exit(1)
 
     def stop_fatrace(self) -> None:
