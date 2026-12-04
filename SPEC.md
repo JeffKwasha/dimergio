@@ -53,18 +53,21 @@ benchmarking is performed. No assumptions are made about hardware latency.
 
 ```
 resolve fatrace                   ─── the capability copy at <package>/bin/fatrace
-    │                                first (default mode), compared
-    │                                byte-for-byte with /usr/sbin/fatrace — a
+    │                                first (default mode), compared with
+    │                                /usr/sbin/fatrace by size and date — a
     │                                stale copy logs the re-install command and
     │                                exits — then PATH, then /usr/sbin; --sudo
     │                                (opt-in) spawns `sudo -n` with the user's
     │                                own grant instead; dimergio never prompts,
     │                                never runs sudo -v, never writes sudoers
     ▼
-fatrace -f RW -u -t -p <pid>      ─── spawned and verified still running before
-    │                                the TUI starts; an early death logs
-    │                                fatrace's error output and dimergio exits
-    │                                non-zero without starting the TUI
+fatrace -f RW -u -t -t           ─── spawned and verified still working before
+    │                                the TUI starts: an early death, or a
+    │                                degraded run whose fanotify watches were
+    │                                all denied (fatrace stays alive but
+    │                                traces nothing), logs fatrace's own error
+    │                                output and dimergio exits non-zero
+    │                                without starting the TUI
     ▼
 collector._parse_line()          ─── ReadEvent(timestamp, proc, pid, uid, event_type, file_path)
     │                                Also: PidStat.process_name (resolved from /proc/<pid>/comm)
@@ -168,10 +171,15 @@ consistent file tracking across branches that use different mount layouts.
 ### 5.1 Subprocess: fatrace
 
 The binary resolves in this order: the capability copy at
-`<package>/bin/fatrace` (default mode; compared byte-for-byte
-against `/usr/sbin/fatrace` first — a mismatch exits before the TUI), then
+`<package>/bin/fatrace` (default mode; compared with `/usr/sbin/fatrace` by
+size and date first — a mismatch exits before the TUI), then
 `PATH`, then `/usr/sbin/fatrace`. With `--sudo` the command is prefixed
 `sudo -n`.
+
+Startup rejects a degraded run as well as a dead one: a fatrace that stays
+alive with every watch denied (`Operation not permitted`) would trace
+nothing, so its errors are logged with the copy procedure and dimergio exits
+before the TUI.
 
 ```
 <fatrace> -f RW -u -t -t

@@ -69,17 +69,19 @@ any global PATH:
 
 ```bash
 mkdir -p src/dimergio/bin # a source checkout; otherwise the installed package's bin/
-cp --reflink=auto /usr/sbin/fatrace src/dimergio/bin/fatrace
+cp --reflink=auto -p /usr/sbin/fatrace src/dimergio/bin/fatrace
 chmod 0750 src/dimergio/bin/fatrace
 sudo setcap cap_sys_admin,cap_dac_read_search+ep src/dimergio/bin/fatrace
 ```
 
 Only `setcap` needs sudo. `cp --reflink=auto` shares blocks where source and
 destination are on the same filesystem and copies otherwise (the file is
-~31 KB). Before the TUI starts, dimergio compares the copy byte-for-byte with
-`/usr/sbin/fatrace`: when an apt upgrade has moved the system binary on, the
-copy no longer matches, and dimergio logs the difference plus the re-install
-command above and exits.
+~31 KB), and `-p` carries the system binary's modification date over — the
+staleness check compares size and date, so a copy without `-p` would be
+refused as out of date the moment it is made. Before the TUI starts, dimergio
+compares the copy with `/usr/sbin/fatrace`: when an apt upgrade has moved the
+system binary on, size or date no longer match, and dimergio logs the
+difference plus the re-install command above and exits.
 
 A from-source build is an alternative to the copy, not an addition: put the
 build on `PATH` (e.g. `~/.local/bin`) and do not create the copy — when a
@@ -358,10 +360,11 @@ offered to every user on the machine.
 
 dimergio never prompts for a password, never runs `sudo -v`, and never
 modifies sudoers itself. In the default mode the spawn of fatrace is the
-permission check: a capability copy that no longer matches `/usr/sbin/fatrace`
-is refused before fatrace starts, and an unprivileged fanotify denial kills
-fatrace at startup — either way dimergio logs fatrace's own error plus the
-copy-pasteable fix and exits without starting the TUI.
+permission check: a capability copy whose size or date no longer matches
+`/usr/sbin/fatrace` is refused before fatrace starts, and an unprivileged run
+either kills fatrace at startup or leaves it alive with every fanotify watch
+denied — tracing nothing — in which case dimergio logs fatrace's own errors
+plus the copy-pasteable fix and exits without starting the TUI.
 
 `--sudo` is the opt-in variant for users who maintain their own passwordless
 sudo rule for fatrace. It spawns `sudo -n fatrace` (non-interactive — an
