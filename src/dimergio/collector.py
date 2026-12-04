@@ -222,17 +222,29 @@ FATRACE_COPY = Path(__file__).resolve().parent / "bin" / "fatrace"
 FATRACE_SYSTEM = Path("/usr/sbin/fatrace")
 
 
+def _fatrace_copy_is_stale() -> bool:
+    """True when the copy no longer matches the system fatrace.
+
+    `cp -p` carries size and modification date over, and no package update
+    leaves both unchanged, so drift means the copy is outdated code about to
+    run under file capabilities.
+    """
+    copy = FATRACE_COPY.stat()
+    system = FATRACE_SYSTEM.stat()
+    return (copy.st_size, copy.st_mtime_ns) != (system.st_size, system.st_mtime_ns)
+
+
 def _fatrace_binary() -> str:
     """Resolve fatrace for a direct run: the capability copy first.
 
     The copy carries the file capabilities a direct spawn needs, so it wins
-    over PATH. Its privilege depends on it being current, so a copy that no
-    longer matches the system fatrace is refused with the re-install
-    procedure instead of running outdated code under elevated privilege.
+    over PATH. Its privilege depends on it being current, so a stale copy is
+    refused with the re-install procedure instead of running outdated code
+    under elevated privilege.
     """
     if not FATRACE_COPY.is_file():
         return shutil.which("fatrace") or str(FATRACE_SYSTEM)
-    if FATRACE_SYSTEM.is_file() and FATRACE_COPY.read_bytes() != FATRACE_SYSTEM.read_bytes():
+    if FATRACE_SYSTEM.is_file() and _fatrace_copy_is_stale():
         _print_copy_command(
             sys.stderr,
             f"dimergio's fatrace copy is out of date — {FATRACE_SYSTEM} has "
@@ -251,12 +263,18 @@ def _sudo_fatrace_binary() -> str:
     return shutil.which("fatrace") or str(FATRACE_SYSTEM)
 
 
+_PRIVILEGE_LEAD = (
+    "dimergio needs the capability copy to run fatrace unprivileged — "
+    "make it once in your own terminal:"
+)
+
+
 def _print_copy_command(file, lead: str) -> None:
     copy = FATRACE_COPY
     print(
         f"\n{lead}\n"
         f"  mkdir -p {copy.parent}\n"
-        f"  cp --reflink=auto {FATRACE_SYSTEM} {copy}\n"
+        f"  cp --reflink=auto -p {FATRACE_SYSTEM} {copy}\n"
         f"  chmod 0750 {copy}\n"
         f"  sudo setcap cap_sys_admin,cap_dac_read_search+ep {copy}\n",
         file=file,
@@ -490,6 +508,19 @@ class Collector:
             time.sleep(FATRACE_STARTUP_POLL)
             code = self._fatrace_proc.poll()
         if code is None:
+            # A degraded fatrace stays alive: with every watch denied it
+            # traces nothing while the TUI would sit forever quiet.
+            if self._fatrace_stderr_thread is not None:
+                self._fatrace_stderr_thread.join(timeout=0.2)
+            if any("Operation not permitted" in line for line in self._fatrace_stderr):
+                tail = "\n".join(self._fatrace_stderr)
+                print(
+                    "fatrace started but could not watch anything "
+                    f"(missing privilege):\n{tail}",
+                    file=sys.stderr,
+                )
+                _print_copy_command(sys.stderr, _PRIVILEGE_LEAD)
+                sys.exit(1)
             return
         if self._fatrace_stderr_thread is not None:
             self._fatrace_stderr_thread.join(timeout=0.2)
@@ -509,11 +540,7 @@ class Collector:
                 "grant — make the capability copy instead and drop --sudo:",
             )
         elif any("fanotify" in line for line in self._fatrace_stderr):
-            _print_copy_command(
-                sys.stderr,
-                "dimergio needs the capability copy to run fatrace "
-                "unprivileged — make it once in your own terminal:",
-            )
+            _print_copy_command(sys.stderr, _PRIVILEGE_LEAD)
         sys.exit(1)
 
     def stop_fatrace(self) -> None:
