@@ -1,0 +1,34 @@
+name: attribution
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    env:
+      EVENT: ${{ github.event_name }}
+      BEFORE: ${{ github.event.before }}
+      AFTER: ${{ github.sha }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      TITLE: ${{ github.event.pull_request.title }}
+      BODY: ${{ github.event.pull_request.body }}
+      REF_NAME: ${{ github.head_ref || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gate
+        run: |
+          chmod +x scripts/check-attribution.sh
+          scripts/check-attribution.sh text "ref name" "$REF_NAME"
+          if [ "$EVENT" = "pull_request" ]; then
+            scripts/check-attribution.sh range "$BASE" "$PR_HEAD"
+            scripts/check-attribution.sh text "PR title" "$TITLE"
+            scripts/check-attribution.sh text "PR body" "$BODY"
+          else
+            scripts/check-attribution.sh range "$BEFORE" "$AFTER"
+          fi
+          scripts/check-attribution.sh tree
