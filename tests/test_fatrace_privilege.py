@@ -3,10 +3,12 @@
 Default mode spawns fatrace directly — no sudo anywhere — from the capability
 copy at <package>/bin/fatrace, which carries the file capabilities a direct
 spawn needs and therefore wins over PATH. The copy's privilege depends on it
-being current: a byte mismatch with /usr/sbin/fatrace (an apt upgrade) prints
-the re-install procedure and exits before any spawn. `--sudo` is opt-in, runs
-the user's own fatrace via `sudo -n`, and a refusal prints the copy procedure,
-never a sudoers command. dimergio never authenticates sudo itself.
+being current: a size or date mismatch with /usr/sbin/fatrace (an apt
+upgrade) prints the re-install procedure and exits before any spawn. Startup
+also rejects a degraded run — fatrace alive with every watch denied traces
+nothing. `--sudo` is opt-in, runs the user's own fatrace via `sudo -n`, and a
+refusal prints the copy procedure, never a sudoers command. dimergio never
+authenticates sudo itself.
 """
 
 import os
@@ -64,14 +66,22 @@ def _stub_live_path(monkeypatch, *, proc=None):
     return run_calls, popen_calls
 
 
-def _make_copy(monkeypatch, tmp_path, *, copy=b"fatrace-v2", system=b"fatrace-v2"):
-    """Put a capability copy and a system fatrace under test control."""
+def _make_copy(monkeypatch, tmp_path, *, stale=None):
+    """Put a capability copy and a system fatrace under test control.
+
+    Fresh by default: same size and same date, what `cp -p` produces.
+    stale="size" drifts the system binary's size; stale="date" drifts the
+    copy's modification date.
+    """
     copy_path = tmp_path / "pkg" / "bin" / "fatrace"
     copy_path.parent.mkdir(parents=True)
-    copy_path.write_bytes(copy)
+    copy_path.write_bytes(b"fatrace-v2")
     system_path = tmp_path / "usr" / "sbin" / "fatrace"
     system_path.parent.mkdir(parents=True)
-    system_path.write_bytes(system)
+    system_path.write_bytes(b"fatrace-v2-longer" if stale == "size" else b"fatrace-v2")
+    t = 1_700_000_000_000_000_000
+    os.utime(system_path, ns=(t, t))
+    os.utime(copy_path, ns=(t, t if stale != "date" else t + 60_000_000_000))
     monkeypatch.setattr(collector, "FATRACE_COPY", copy_path)
     monkeypatch.setattr(collector, "FATRACE_SYSTEM", system_path)
     return copy_path
@@ -106,8 +116,9 @@ def test_copy_wins_over_path(tmp_path, monkeypatch):
     assert cmd[1:3] == ["-f", "RW"]
 
 
-def test_stale_copy_exits_before_spawning(tmp_path, monkeypatch, capsys):
-    copy = _make_copy(monkeypatch, tmp_path, copy=b"fatrace-v2", system=b"fatrace-v3")
+@pytest.mark.parametrize("stale", ["size", "date"])
+def test_stale_copy_exits_before_spawning(tmp_path, monkeypatch, capsys, stale):
+    copy = _make_copy(monkeypatch, tmp_path, stale=stale)
     _, popen_calls = _stub_live_path(monkeypatch)
 
     with pytest.raises(SystemExit) as exc:
@@ -117,7 +128,7 @@ def test_stale_copy_exits_before_spawning(tmp_path, monkeypatch, capsys):
     assert popen_calls == []
     err = capsys.readouterr().err
     assert "out of date" in err
-    assert f"cp --reflink=auto {collector.FATRACE_SYSTEM} {copy}" in err
+    assert f"cp --reflink=auto -p {collector.FATRACE_SYSTEM} {copy}" in err
     assert f"sudo setcap cap_sys_admin,cap_dac_read_search+ep {copy}" in err
 
 
@@ -131,7 +142,7 @@ def test_fresh_copy_spawns(tmp_path, monkeypatch):
 
 
 def test_missing_system_binary_skips_the_staleness_check(tmp_path, monkeypatch):
-    copy = _make_copy(monkeypatch, tmp_path, copy=b"fatrace-v2")
+    copy = _make_copy(monkeypatch, tmp_path)
     (tmp_path / "usr" / "sbin" / "fatrace").unlink()
     _, popen_calls = _stub_live_path(monkeypatch)
 
@@ -189,6 +200,38 @@ def test_fanotify_denial_prints_the_copy_procedure(tmp_path, monkeypatch, capsys
     assert "fanotify: Operation not permitted" in err
     assert "setcap cap_sys_admin,cap_dac_read_search+ep" in err
     assert "NOPASSWD" not in err
+
+
+def test_alive_but_denied_watches_exit_before_tui(tmp_path, monkeypatch, capsys):
+    """A fatrace alive with every watch denied traces nothing; the TUI must not start."""
+    _stub_live_path(
+        monkeypatch,
+        proc=_fake_proc(
+            stderr_lines=[b"fatrace: Failed to add watch for /: Operation not permitted\n"],
+        ),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        _collector(tmp_path).run()
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "missing privilege" in err
+    assert "Operation not permitted" in err
+    assert "setcap cap_sys_admin,cap_dac_read_search+ep" in err
+    assert "NOPASSWD" not in err
+    Collector._run_passive.assert_not_called()
+
+
+def test_alive_with_benign_stderr_still_runs(tmp_path, monkeypatch):
+    _stub_live_path(
+        monkeypatch,
+        proc=_fake_proc(stderr_lines=[b"fatrace: some benign warning\n"]),
+    )
+
+    _collector(tmp_path).run()
+
+    Collector._run_passive.assert_called_once()
 
 
 def test_unrelated_startup_death_prints_no_procedure(tmp_path, monkeypatch, capsys):
