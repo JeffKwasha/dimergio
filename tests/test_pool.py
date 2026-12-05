@@ -1,13 +1,15 @@
 """MountTable, branch-spec parsing, and pool discovery."""
 
 import logging
+import os
+import shutil
 from pathlib import Path
 
 import pytest
 
 from dimergio import pool as pool_mod
 from dimergio.model import Branch, Pool
-from dimergio.pool import Mount, MountTable, PoolPaths, parse_branch_spec
+from dimergio.pool import Mount, MountTable, PoolPaths, parse_branch_spec, sanitize_cwd
 
 
 def _mount(source, mountpoint, fstype="btrfs", subvol=""):
@@ -280,6 +282,35 @@ def test_mover_allows_nc_target(tmp_path):
 
     assert succeeded == 1
     assert failed == 0
+
+
+def test_sanitize_cwd_recovers_from_deleted_cwd(tmp_path, monkeypatch):
+    doomed = tmp_path / "doomed"
+    doomed.mkdir()
+    monkeypatch.chdir(doomed)
+    monkeypatch.setenv("PWD", str(tmp_path))
+    shutil.rmtree(doomed)
+
+    sanitize_cwd()
+
+    assert Path(os.getcwd()) == tmp_path.resolve()
+
+
+def test_sanitize_cwd_noop_when_healthy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    sanitize_cwd()
+
+    assert Path(os.getcwd()) == tmp_path.resolve()
+
+
+def test_find_pool_for_cwd_with_broken_cwd_returns_none(tmp_path, monkeypatch):
+    doomed = tmp_path / "doomed2"
+    doomed.mkdir()
+    monkeypatch.chdir(doomed)
+    shutil.rmtree(doomed)
+
+    assert pool_mod.find_pool_for_cwd() is None
 
 
 def test_tracked_maps_direct_branch_path(tmp_path):

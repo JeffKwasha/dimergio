@@ -27,6 +27,7 @@ from .pool import (
     MountTable,
     PoolPaths,
     io_domains,
+    sanitize_cwd,
 )
 from .tui_keys import Keys, apply_nav, read_key, terminfo_keymap
 
@@ -616,6 +617,9 @@ class Collector:
             self._stop_flag.wait(1.0)
 
     def _run_interactive(self, *, sampler: IOWaitSampler) -> None:
+        # rich calls os.getcwd() at import time; a cwd on a mount that
+        # died since startup must not crash the TUI here.
+        sanitize_cwd(self.pool.mount)
         from rich.box import SIMPLE as _SIMPLE_BOX
         from rich.console import Console, Group
         from rich.live import Live

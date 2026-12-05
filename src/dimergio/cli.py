@@ -9,7 +9,7 @@ from .collector import Collector
 from .config import load as load_config
 from .model import fmt_bytes, speed_color
 from .mover import execute_move_plan
-from .pool import find_pool_for_cwd, require_pool
+from .pool import find_pool_for_cwd, require_pool, sanitize_cwd
 from .state import StateManager
 from .setup import run_setup
 
@@ -149,6 +149,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         return
 
     print(f"\n=== dimergio status \u2014 pool: {pool.name} ===\n")
+    sanitize_cwd(pool.mount)
     from rich.console import Console
     from rich.table import Table
 
@@ -306,6 +307,7 @@ def _print_results(summary, pool) -> tuple[int, list[str]]:
     moved_paths: list[str] = []
     if not operations:
         return succeeded, moved_paths
+    sanitize_cwd(pool.mount)
     from rich.console import Console
     from rich.table import Table
 

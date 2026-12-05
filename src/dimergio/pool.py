@@ -494,8 +494,34 @@ def find_pool(mount_point: str | Path) -> Pool | None:
     return None
 
 
+def sanitize_cwd(fallback: str | Path = "/") -> None:
+    """Recover from a dead inherited cwd.
+
+    A cwd on a FUSE mount whose daemon died (or a deleted directory)
+    makes os.getcwd() raise OSError — which rich triggers at import
+    time, long after discovery succeeded via absolute paths. Fall back
+    to $PWD, then ``fallback``, then ``/``.
+    """
+    try:
+        os.getcwd()
+        return
+    except OSError:
+        pass
+    for target in (os.environ.get("PWD"), str(fallback), "/"):
+        if not target:
+            continue
+        try:
+            os.chdir(target)
+            return
+        except OSError:
+            continue
+
+
 def find_pool_for_cwd() -> Pool | None:
-    cwd = Path.cwd().resolve()
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        return None
     for pool in discover_pools():
         try:
             cwd.relative_to(pool.mount)

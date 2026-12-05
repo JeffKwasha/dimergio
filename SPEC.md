@@ -127,6 +127,14 @@ Discovery hierarchy, authoritative source first:
 `Pool.mount` is stored resolved (symlinks canonicalized), so a symlinked
 pool path still matches.
 
+The inherited cwd is sanitized at startup and again before the TUI
+imports rich: a shell cwd on a FUSE mount whose daemon died makes
+`os.getcwd()` raise `ENOTCONN`, which rich hits at import time — long
+after discovery succeeded, since discovery uses absolute paths only.
+Sanitizing falls back to `$PWD`, then the pool mount, then `/`.
+`find_pool_for_cwd` likewise treats a dead cwd as "no pool for cwd"
+instead of crashing.
+
 #### Branch spec grammar
 
 The spec is a colon-separated list of tokens. Each token is
