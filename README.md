@@ -63,9 +63,10 @@ dimergio setup
 
 It copies the fatrace binary into the package's `bin/`, builds `dimergio-mmap`
 from the packaged `bpf/` sources when they are present (`--rebuild` forces it),
-and applies both capability sets with a single `sudo -n` call. If sudo is not
-already cached it prints the one `sudo sh -c '...'` line to run instead; it
-never prompts. Re-running it is safe. The binaries land in the package's
+and applies both capability sets with one `sudo sh -c '...'` call. In a
+terminal sudo asks for your password once. With no terminal (a script or a
+pipe) it uses `sudo -n` and prints that line instead of prompting. Re-running
+it is safe. The binaries land in the package's
 `bin/`; the tracer's build artifacts stay in the package's `bpf/`, so a
 non-editable tool uninstall removes both with the package.
 
@@ -412,8 +413,10 @@ every upgrade. That is why dimergio's copy lives in its own package
 directory, off every PATH: mode `0750` there keeps the capability from being
 offered to every user on the machine.
 
-dimergio never prompts for a password, never runs `sudo -v`, and never
-modifies sudoers itself. In the default mode the spawn of fatrace is the
+The watch path never prompts for a password, never runs `sudo -v`, and never
+modifies sudoers itself. `dimergio setup` is the one exception: run in a
+terminal, it lets sudo ask once for the two `setcap` calls. In the default
+mode the spawn of fatrace is the
 permission check: a capability copy whose size or date no longer matches
 `/usr/sbin/fatrace` is refused before fatrace starts, and an unprivileged run
 either kills fatrace at startup or leaves it alive with every fanotify mark

@@ -59,8 +59,9 @@ resolve fatrace                   ─── the capability copy at <package>/bin
     │                                stale copy logs the re-install command and
     │                                exits — then PATH, then /usr/sbin; --sudo
     │                                (opt-in) spawns `sudo -n` with the user's
-    │                                own grant instead; dimergio never prompts,
-    │                                never runs sudo -v, never writes sudoers
+    │                                own grant instead; the watch path never
+    │                                prompts, never runs sudo -v, never writes
+    │                                sudoers
     ▼
 fatrace -f RW -u -t -t           ─── spawned and verified still working before
     │                                the TUI starts: an early death, or a run
@@ -816,8 +817,9 @@ Commands:
 `/usr/sbin/fatrace` into the package's `bin/` (preserving its date so the
 staleness check passes), builds `dimergio-mmap` from the package's `bpf/`
 sources when they are present (`--rebuild` forces it), and applies both
-capability sets in one `sudo -n` call. When sudo is not cached it prints the
-single `sudo sh -c '...'` line instead of prompting. It is idempotent.
+capability sets in one `sudo sh -c '...'` call. In a terminal sudo prompts
+once; with no terminal it uses `sudo -n` and prints that line instead. It is
+idempotent.
 Binaries go to the package's `bin/` and tracer build artifacts stay in the
 package's `bpf/`, so a non-editable tool uninstall removes both with the
 package.

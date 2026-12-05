@@ -72,7 +72,7 @@ def caps_shell(fatrace: Path, tracer: Path | None) -> str:
     return " && ".join(parts)
 
 
-def apply_caps(fatrace: Path, tracer: Path | None) -> bool:
+def apply_caps(fatrace: Path, tracer: Path | None, interactive: bool = False) -> bool:
     shell = caps_shell(fatrace, tracer)
     if os.geteuid() == 0:
         try:
@@ -82,6 +82,16 @@ def apply_caps(fatrace: Path, tracer: Path | None) -> bool:
         except OSError as exc:
             print(f"could not run setcap: {exc}", file=sys.stderr)
             return False
+        return False
+    if interactive:
+        try:
+            if subprocess.run(["sudo", "sh", "-c", shell]).returncode == 0:
+                print("capabilities applied")
+                return True
+        except OSError as exc:
+            print(f"could not run sudo: {exc}", file=sys.stderr)
+        print("capabilities not applied. Run:")
+        print(f"  sudo sh -c {shlex.quote(shell)}")
         return False
     try:
         result = subprocess.run(["sudo", "-n", "sh", "-c", shell], capture_output=True, text=True)
@@ -97,7 +107,9 @@ def apply_caps(fatrace: Path, tracer: Path | None) -> bool:
     return False
 
 
-def run_setup(rebuild: bool = False) -> int:
+def run_setup(rebuild: bool = False, interactive: bool | None = None) -> int:
+    if interactive is None:
+        interactive = sys.stdin.isatty()
     bin_dir = package_bin()
     bpf_dir = package_bpf()
     fatrace = install_fatrace(bin_dir)
@@ -106,7 +118,7 @@ def run_setup(rebuild: bool = False) -> int:
         return 1
     if (bpf_dir / "Makefile").is_file() and tracer is None:
         return 1
-    if not apply_caps(fatrace, tracer):
+    if not apply_caps(fatrace, tracer, interactive=interactive):
         return 1
     print(f"helpers live in {bin_dir}; a non-editable tool uninstall removes them with the package")
     return 0

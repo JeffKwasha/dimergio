@@ -155,12 +155,27 @@ def test_apply_caps_reports_missing_sudo(tmp_path, monkeypatch, capsys):
     assert "sudo sh -c" in captured.out
 
 
+def test_apply_caps_prompts_when_interactive(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(setup.subprocess, "run", fake_run)
+
+    assert setup.apply_caps(tmp_path / "fatrace", tmp_path / "tracer", interactive=True) is True
+    assert seen[0][:3] == ["sudo", "sh", "-c"]
+    assert "cap_sys_admin" in seen[0][-1]
+
+
 def _stub_run_setup(monkeypatch, tmp_path, caps):
     monkeypatch.setattr(setup, "package_bin", lambda: tmp_path)
     monkeypatch.setattr(setup, "package_bpf", lambda: tmp_path / "bpf")
     monkeypatch.setattr(setup, "install_fatrace", lambda d: tmp_path / "fatrace")
     monkeypatch.setattr(setup, "install_mmap", lambda d, b, rebuild=False: tmp_path / "tracer")
-    monkeypatch.setattr(setup, "apply_caps", lambda f, t: caps)
+    monkeypatch.setattr(setup, "apply_caps", lambda f, t, interactive=False: caps)
 
 
 def test_run_setup_fails_when_caps_are_not_applied(tmp_path, monkeypatch):
@@ -181,8 +196,21 @@ def test_run_setup_fails_when_the_tracer_build_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "package_bpf", lambda: bpf)
     monkeypatch.setattr(setup, "install_fatrace", lambda d: tmp_path / "fatrace")
     monkeypatch.setattr(setup, "install_mmap", lambda d, b, rebuild=False: None)
-    monkeypatch.setattr(setup, "apply_caps", lambda f, t: True)
+    monkeypatch.setattr(setup, "apply_caps", lambda f, t, interactive=False: True)
     assert setup.run_setup() == 1
+
+
+def test_run_setup_prompts_only_on_a_tty(tmp_path, monkeypatch):
+    _stub_run_setup(monkeypatch, tmp_path, True)
+    seen = []
+    monkeypatch.setattr(
+        setup, "apply_caps",
+        lambda f, t, interactive=False: seen.append(interactive) or True,
+    )
+    monkeypatch.setattr(setup.sys, "stdin", type("S", (), {"isatty": lambda self: True})())
+
+    assert setup.run_setup() == 0
+    assert seen == [True]
 
 
 def test_parser_exposes_setup():
