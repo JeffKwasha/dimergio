@@ -479,7 +479,7 @@ computed, because they contend for the same device queue.
 fatrace -f RW -u -t -p <pid>
     │
     ▼
-collector._parse_line()          ─── ReadEvent (timestamp, proc, pid, uid, event, path)
+collector.feed_line()          ─── ReadEvent (timestamp, proc, pid, uid, event, path)
     │                                PidStat (process_name from /proc/<pid>/comm)
     │
     ├── collector.IOWaitSampler    ─── bills each window's busy time to the

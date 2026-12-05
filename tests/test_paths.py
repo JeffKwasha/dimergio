@@ -252,15 +252,15 @@ def test_resolve_branch_none_when_unlocatable(tmp_path):
     assert c._resolve_branch(tmp_path / "pool" / "data" / "real.bin") == 0
 
 
-def test_parse_line_drops_unresolvable_read(tmp_path):
+def test_feed_line_drops_unresolvable_read(tmp_path):
     _real_file(tmp_path)
     c = _collector(tmp_path)
 
     ghost = f"1748573021.456789 app(123) [{os.getuid()}:1000]: R {tmp_path / 'pool' / 'ghost' / 'x.bin'}"
-    assert c._parse_line(ghost) is None
+    assert c.feed_line(ghost) is None
 
     real = f"1748573021.456789 app(123) [{os.getuid()}:1000]: R {tmp_path / 'pool' / 'data' / 'real.bin'}"
-    ev = c._parse_line(real)
+    ev = c.feed_line(real)
     assert ev is not None
     assert ev.branch_idx == 0
 
@@ -367,7 +367,7 @@ def test_offline_log_and_live_watch_track_the_same_symlink_escape(tmp_path):
         f"{tmp_path / 'pool' / 'models' / 'Model.gguf'}"
     )
 
-    live = _subdir_collector(tmp_path)._parse_line(line)
+    live = _subdir_collector(tmp_path).feed_line(line)
     assert live is not None
 
     log = tmp_path / "fatrace.log"

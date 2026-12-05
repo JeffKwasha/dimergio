@@ -9,12 +9,7 @@ from .collector import Collector
 from .config import load as load_config
 from .model import fmt_bytes, speed_color
 from .mover import execute_move_plan
-from .pool import (
-    MountTable,
-    PoolPaths,
-    find_pool_for_cwd,
-    require_pool,
-)
+from .pool import find_pool_for_cwd, require_pool
 from .state import StateManager
 from .setup import run_setup
 
@@ -255,46 +250,18 @@ def cmd_undo(args: argparse.Namespace) -> None:
 
 
 def _parse_log(log_path: Path, pool, data_path: Path) -> dict:
-    from .collector import _LINE_RE
-    from .model import FileAccumulator
-    import os as _os
-
-    my_uid = _os.getuid()
-    paths = PoolPaths(pool, MountTable.read(), data_path)
-    accumulators: dict[Path, FileAccumulator] = {}
-
+    """Replay a fatrace log through the same ingestion path as live watch."""
+    collector = Collector(
+        pool=pool,
+        data_path=data_path,
+        symlink_depth=load_config().get("symlink_depth", 3),
+    )
     with open(log_path) as f:
         for line in f:
             line = line.strip()
-            if not line:
-                continue
-            m = _LINE_RE.match(line)
-            if not m:
-                continue
-            if m.group("event") != "R":
-                continue
-            if int(m.group("uid")) != my_uid:
-                continue
-            try:
-                file_path = paths.tracked(Path(m.group("path")))
-            except (OSError, ValueError):
-                continue
-            if file_path is None:
-                continue
-
-            branch_idx = paths.branch(file_path)
-            if branch_idx is None:
-                continue
-
-            ts = float(m.group("ts"))
-            if file_path in accumulators:
-                acc = accumulators[file_path]
-            else:
-                acc = FileAccumulator(path=file_path, branch_idx=branch_idx, first_seen=ts)
-                accumulators[file_path] = acc
-            acc.observe(ts)
-
-    return accumulators
+            if line:
+                collector.feed_line(line)
+    return collector._accumulators
 
 
 def _undo_one(pool, entry, state: StateManager) -> None:

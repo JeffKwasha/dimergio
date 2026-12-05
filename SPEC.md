@@ -71,7 +71,7 @@ fatrace -f RW -u -t -t           ─── spawned and verified still working be
     │                                and dimergio exits non-zero without
     │                                starting the TUI
     ▼
-collector._parse_line()          ─── ReadEvent(timestamp, proc, pid, uid, event_type, file_path)
+collector.feed_line()          ─── ReadEvent(timestamp, proc, pid, uid, event_type, file_path)
     │                                Also: PidStat.process_name (resolved from /proc/<pid>/comm)
     │
     ├── IOWaitSampler              ─── bills each window's domain busy time to
@@ -369,7 +369,9 @@ time regardless of billing and feeds the `ΔIO` display.
 
 ### 5.5 Event Capture
 
-On each fatrace line (from the main thread):
+`Collector.feed_line` is the single ingestion path for fatrace lines —
+the live reader thread and offline `--from-log` replay both call it, so
+both track identical files. On each line:
 
 1. Parse: timestamp, proc, pid, uid, event_type, path
 2. **UID filter**: skip if uid ≠ current user (unless `--sudo`)
@@ -382,10 +384,13 @@ On each fatrace line (from the main thread):
 5. **Branch resolution** (`PoolPaths.branch`): the branch that actually holds
    the file, or a drop when no branch does. A read is never charged to a
    guessed branch.
-6. **Accumulate**: count the read on the FileAccumulator for this path
-7. **Record**: `sampler.record_event(branch_idx, (path, pid))` for billing at the next tick
-8. **PID tracking**: update PidStat (read_count, write_count, process_name from `/proc/<pid>/comm`)
-9. **Return** ReadEvent for TUI consumption
+6. **Accumulate**: count the read on the FileAccumulator for this path;
+   PID tracking updates `PidStat` (read/write counts, process_name from
+   `/proc/<pid>/comm`)
+7. **Record**: when a sampler is present (live only),
+   `sampler.record_event(branch_idx, (path, pid))` for billing at the next tick
+8. **Return** ReadEvent for TUI consumption (live) — offline replay
+   consumes only the accumulated state
 
 ### 5.6 FileAccumulator
 

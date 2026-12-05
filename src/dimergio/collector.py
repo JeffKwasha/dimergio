@@ -437,12 +437,10 @@ class Collector:
                     continue
                 if self._verbose:
                     logger.info("fatrace: %s", line)
-                event = self._parse_line(line)
+                event = self.feed_line(line, sampler)
                 if event is not None:
                     if self._verbose:
                         logger.info("  → event: br=%d pid=%d path=%s", event.branch_idx, event.pid, event.file_path)
-                    sampler.record_event(event.branch_idx, (event.file_path, event.pid))
-                    self._accumulate(event, sampler)
                 elif self._verbose:
                     logger.info("  → dropped")
 
@@ -530,15 +528,18 @@ class Collector:
     def is_monitoring(self) -> bool:
         return self._fatrace_proc is not None
 
+    def _use_interactive(self) -> bool:
+        return (
+            not self.pid
+            and not self.process_name
+            and not self._no_interactive
+            and sys.stdin.isatty()
+        )
+
     def run(self) -> dict[Path, FileAccumulator]:
         if self._preloaded is not None:
             self._accumulators = dict(self._preloaded)
-            use_interactive = (
-                not self.pid
-                and not self.process_name
-                and not self._no_interactive
-                and sys.stdin.isatty()
-            )
+            use_interactive = self._use_interactive()
             if use_interactive:
                 sampler = IOWaitSampler([], [], debug_log=self._debug_log)
                 self._sampler = sampler
@@ -581,12 +582,7 @@ class Collector:
             sampler.stop()
             sys.exit(1)
 
-        use_interactive = (
-            not self.pid
-            and not self.process_name
-            and not self._no_interactive
-            and sys.stdin.isatty()
-        )
+        use_interactive = self._use_interactive()
 
         try:
             if use_interactive:
@@ -1290,7 +1286,11 @@ class Collector:
     def _resolve_tracked_path(self, path: Path) -> Path | None:
         return self._paths.tracked(path)
 
-    def _parse_line(self, line: str) -> ReadEvent | None:
+    def feed_line(self, line: str, sampler: IOWaitSampler | None = None) -> ReadEvent | None:
+        """Ingest one fatrace line: tracked-path and branch resolution,
+        write marking, accumulation, and (live only) sampler recording.
+        The single ingestion path for the live reader and offline replay.
+        """
         m = _LINE_RE.match(line)
         if not m:
             if self._verbose:
@@ -1341,7 +1341,7 @@ class Collector:
             if self._verbose:
                 logger.info("  parse: no branch holds %s — dropped", file_path)
             return None
-        return ReadEvent(
+        event = ReadEvent(
             file_path=file_path,
             pid=pid,
             process_name=proc,
@@ -1350,6 +1350,8 @@ class Collector:
             timestamp=ts,
             branch_idx=branch_idx,
         )
+        self._accumulate(event, sampler)
+        return event
 
     def _get_acc(self, path: Path, branch_idx: int, ts: float) -> FileAccumulator:
         try:
@@ -1364,11 +1366,12 @@ class Collector:
             self._accumulators[path] = acc
             return acc
 
-    def _accumulate(self, event: ReadEvent, sampler: IOWaitSampler) -> None:
+    def _accumulate(self, event: ReadEvent, sampler: IOWaitSampler | None = None) -> None:
         self._update_pid_stats(event)
         acc = self._get_acc(event.file_path, event.branch_idx, event.timestamp)
         acc.observe(event.timestamp)
-        sampler.record_event(event.branch_idx, (event.file_path, event.pid))
+        if sampler is not None:
+            sampler.record_event(event.branch_idx, (event.file_path, event.pid))
 
     def _charge(self, charges: dict[object, float]) -> None:
         """Apply a closed window's bill, in seconds, to files and pids;
