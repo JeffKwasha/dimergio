@@ -7,7 +7,7 @@ from pathlib import Path
 # Normalization floor for iowait-per-MB cost comparison, not a physical constant.
 SSD_BLOCK_BYTES = 128 * 1024
 
-SPEED_COLORS = {"hdd": "blue", "ssd": "teal", "nvme": "green"}
+SPEED_COLORS = {"hdd": "blue", "ssd": "cyan", "nvme": "green"}
 
 
 def speed_color(speed_class: str) -> str:

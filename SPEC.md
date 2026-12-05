@@ -570,7 +570,7 @@ per-file size plus a total. `Enter` confirms and calls `execute_move_plan()`;
 `Esc` returns to BROWSE; `q` (twice within 4s) quits without executing.
 
 File selection with branch targeting. Each file gets a FROM (current) and TO (target) column.
-Color-coded by speed class: blue=HDD, teal=SSD, green=NVMe.
+Color-coded by speed class: blue=HDD, cyan=SSD, green=NVMe.
 
 ```
 ╭─ dimergio — <pool> — PREVIEW ──────────────────────────────────────────────────────────────────────────╮
