@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
 /* dimergio mmap tracer — userspace half.
  *
- * Attaches a kprobe to filemap_fault and prints one line per drained entry
+ * Attaches a kprobe to handle_mm_fault and prints one line per drained entry
  * each sampling window:
  *
  *     <pid> <vm_start> <count>
@@ -40,7 +40,9 @@ static void set_pid(struct mmap_tracer_bpf *skel, __u32 pid, int on)
     struct bpf_map *map = skel->maps.enabled_pids;
     if (on) {
         __u8 one = 1;
-        bpf_map__update_elem(map, &pid, sizeof(pid), &one, sizeof(one), BPF_ANY);
+        if (bpf_map__update_elem(map, &pid, sizeof(pid), &one, sizeof(one), BPF_ANY))
+            fprintf(stderr, "mmap_tracer: failed to enable pid %u: %s\n",
+                    pid, strerror(errno));
     } else {
         bpf_map__delete_elem(map, &pid, sizeof(pid), 0);
     }
@@ -132,7 +134,7 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
-    fprintf(stderr, "mmap_tracer: attached filemap_fault (interval %ld ms)\n", interval_ms);
+    fprintf(stderr, "mmap_tracer: attached handle_mm_fault (interval %ld ms)\n", interval_ms);
     fflush(stderr);
 
     while (!g_stop) {

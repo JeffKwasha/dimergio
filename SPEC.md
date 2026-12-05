@@ -525,11 +525,17 @@ cancels).
 fanotify (and therefore fatrace) does not report accesses that happen through
 `mmap`, so a llama.cpp model load or an emulator loading assets leaves no trace
 in dimergio. A CO-RE eBPF tracer (`dimergio-mmap`, a kprobe on
-`filemap_fault`) counts page faults per `(pid, mapping start)` and streams
+`handle_mm_fault`) counts page faults per `(pid, mapping start)` and streams
 aggregated windows (`<pid> <vm_start> <count>`) over stdin/stdout to the
 collector, which maps the address back to a path via `/proc/<pid>/maps`
 (cached per pid) and folds each fault into the normal accumulation pipeline
 (per-file reads + iowait share, sampler event counts, PID stats).
+
+The hook sits at `handle_mm_fault`, not `filemap_fault`: a read fault tries
+`vm_ops->map_pages()` first and `filemap_map_pages()` serves a page-cache hit
+without calling `filemap_fault()`, so a deeper hook misses every re-read of an
+already cached file. The in-kernel filter keeps only watched PIDs, file-backed
+mappings (`vm_file` set) and non-write faults (`FAULT_FLAG_WRITE` clear).
 
 The tracer is built from `src/dimergio/bpf` (C sources and Makefile, shipped
 as package data) and `make install` puts it in the package's `bin/` beside

@@ -161,8 +161,9 @@ the PREVIEW panel (or `q` to quit).
 **Watching mmap readers.** Programs that load files with `mmap` (llama.cpp
 model loaders, many emulators, data loaders) never show up in fatrace — the
 kernel's fanotify API does not report mmap accesses. dimergio detects them
-with a small eBPF tracer (`dimergio-mmap`, a CO-RE `filemap_fault` kprobe that
-counts page faults per PID and mapping address). Press `m` to scan for
+with a small eBPF tracer (`dimergio-mmap`, a CO-RE `handle_mm_fault` kprobe
+that counts file-backed page faults per PID and mapping address). Press `m` to
+scan for
 candidate PIDs; the scan also moves focus to the process list. `Enter` on a
 process toggles watching its mmap faults; watched faults are folded into the
 same per-file iowait/read ranking as fatrace reads. `Tab` or `End` returns
