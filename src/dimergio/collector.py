@@ -10,7 +10,6 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -590,7 +589,6 @@ class Collector:
             sampler.stop()
             self._mmap_watcher.stop()
 
-        elapsed = self._pid_stats_total_reads()
         nfiles = len(self._accumulators)
         nreads = sum(a.total_reads for a in self._accumulators.values())
         written = len(self._written_paths)
@@ -602,7 +600,6 @@ class Collector:
         return sum(s.read_count for s in self._pid_stats.values())
 
     def _run_passive(self, proc, read_thread, sampler) -> None:
-        start_time = time.time()
         self._stop_flag.clear()
 
         while not self._stop_flag.is_set():
@@ -820,7 +817,7 @@ class Collector:
             )
 
             tiers_line = Text.from_markup(
-                f"[bold]Tiers:[/bold]  " + "  ".join(
+                "[bold]Tiers:[/bold]  " + "  ".join(
                     f"[{speed_color(b.speed_class)}]{i}:{b.short_label}({b.speed_weight}x)[/{speed_color(b.speed_class)}]"
                     for i, b in enumerate(branches)
                 )
@@ -991,7 +988,7 @@ class Collector:
             status = qc if qc is not None else Text("Enter: execute   Esc: back to browse   q: quit", style="bold yellow")
 
             return Panel(
-                Group(header, table),
+                Group(header, table, status),
                 title=f"dimergio — {self.pool.mount}  [bold yellow]PREVIEW[/bold yellow]",
                 subtitle=KEYS.PREVIEW_HINT,
                 border_style="yellow",
@@ -1260,7 +1257,7 @@ class Collector:
             return _build_preview() if in_preview else _build_browse(time.time())
 
         try:
-            with Live(console=console, screen=True, refresh_per_second=4, get_renderable=_get_layout) as live:
+            with Live(console=console, screen=True, refresh_per_second=4, get_renderable=_get_layout):
                 while not self._stop_flag.is_set():
                     now = time.time()
 

@@ -12,7 +12,6 @@ from .mover import execute_move_plan
 from .pool import (
     PoolContext,
     branch_holding,
-    find_pool,
     find_pool_for_cwd,
     read_mounts,
     resolve_tracked,
@@ -152,7 +151,6 @@ def cmd_status(args: argparse.Namespace) -> None:
     from rich.console import Console
     from rich.table import Table
 
-    status_color = {"verified": "green", "pending": "yellow", "problem": "red"}
     table = Table(show_header=True, header_style="bold", expand=False)
     table.add_column("File", ratio=1, no_wrap=True)
     table.add_column("Status", width=10, no_wrap=True)

@@ -5,7 +5,7 @@ requires-python = ">=3.10"
 [[package]]
 name = "dimergio"
 version = "0.1.1"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },
     { name = "readchar" },

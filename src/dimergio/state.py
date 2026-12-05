@@ -45,7 +45,6 @@ class StateManager:
         return list(self._entries)
 
     def unverified(self, older_than_days: int = 14) -> list[MoveEntry]:
-        cutoff = datetime.now(tz=timezone.utc)
         return [
             e for e in self._entries
             if e.verified_working is None
