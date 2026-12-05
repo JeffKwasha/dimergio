@@ -437,11 +437,26 @@ def _parse_cmdline(args: list[str]) -> tuple[Path, str, str] | None:
     return Path(mountpoint), opts.get("fsname") or Path(mountpoint).name, spec
 
 
+def _proc_is_mergerfs(proc_dir: Path) -> bool:
+    """True when /proc/<pid>/stat names this process mergerfs.
+
+    Reading comm from stat avoids reading every process's cmdline —
+    a wedged process can block its cmdline read indefinitely, and the
+    xattr-primary path already found every mounted pool anyway.
+    """
+    try:
+        stat = (proc_dir / "stat").read_bytes()
+        comm = stat.split(b"(", 1)[1].rsplit(b")", 1)[0]
+    except (OSError, IndexError):
+        return False
+    return b"mergerfs" in comm
+
+
 def _cmdline_pools(mounts: MountTable, proc_root: Path = Path("/proc")) -> dict[str, Pool]:
     pools: dict[str, Pool] = {}
     specs_by_mount: dict[str, str] = {}
     for proc_dir in sorted(proc_root.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else -1):
-        if not proc_dir.name.isdigit():
+        if not proc_dir.name.isdigit() or not _proc_is_mergerfs(proc_dir):
             continue
         try:
             cmdline = (proc_dir / "cmdline").read_bytes()

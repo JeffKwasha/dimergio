@@ -206,7 +206,14 @@ Without the tracer, mmap detection degrades to a no-op: `m` still lists
 candidates and `Enter` reports why it cannot watch them. When `--mmap-pid`
 is given, the tracer must attach before the TUI starts: a load or attach
 failure, usually a missing `setcap`, prints the tracer's reason and the
-`dimergio setup` hint, then exits.
+`dimergio setup` hint, then exits. Tracer failures after startup stay in
+the TUI status line instead of flashing away.
+
+**Other users' processes** (e.g. a `llama-server` running as a service user):
+`/proc/<pid>/io` and `/proc/<pid>/maps` are readable only by their owner, so
+the candidate scan cannot see such processes and their faults cannot be
+resolved to files. The scan counts unreadable processes and the TUI says so;
+running dimergio as root (`sudo dimergio watch`) lifts both limits.
 
 Faults are matched to files by the start address of the mapping they happened
 in, looked up in `/proc/<pid>/maps`. That indirection is what makes the pool

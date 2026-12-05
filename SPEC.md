@@ -664,8 +664,24 @@ the FUSE inode userspace can see. The mapping start address does match, and its
 line in `/proc/<pid>/maps` carries the path the process opened. The collector
 looks the address up in that file, caches the result per pid for two seconds,
 and re-reads it when an address misses. A mapping that is replaced or unmapped
-before it can be resolved is dropped, and the collector reports the first such
-miss once, in the log and in the TUI.
+before it can be resolved is dropped. Unresolved faults are counted and the
+count stays visible in the TUI status line, as do tracer failures — neither
+is a four-second flash that scrolls away behind the TUI.
+
+Cross-user processes: `/proc/<pid>/io` and `/proc/<pid>/maps` are only
+readable by the process owner (or root), so a service running as another user
+(e.g. `llama-server` as `lemonade`) is invisible to the candidate scan and
+its faults cannot be resolved to paths. The scan counts such unreadable
+processes and the TUI says so persistently; tracing them requires running
+dimergio as root (`sudo dimergio watch`), which also lifts the fatrace UID
+filter. The tracer's own capabilities do not help here: resolving faults
+reads `/proc` from the dimergio process, not from the tracer.
+
+Helper health is persistent, not transient: if fatrace dies mid-session or
+reports denied watches after startup, and if the mmap tracer exits or fails
+to enable a PID, the reason stays in the TUI status line (and the log) until
+it clears — a session with no reads because a helper lost its privileges
+must look broken, not merely quiet.
 
 - Press **`m`** to scan `/proc/<pid>/io` `read_bytes` for processes whose file
   mappings fall under the watched data path. Candidates are sorted by that

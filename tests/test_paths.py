@@ -407,6 +407,59 @@ def test_on_mmap_drops_paths_outside_the_pool(tmp_path):
     assert c._accumulators == {}
 
 
+def test_feed_line_accepts_other_uid_when_root(tmp_path, monkeypatch):
+    _real_file(tmp_path)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    c = _collector(tmp_path)
+    c._my_uid = 1000
+
+    line = f"1748573021.456789 app(123) [993:1000]: R {tmp_path / 'pool' / 'data' / 'real.bin'}"
+    ev = c.feed_line(line)
+
+    assert ev is not None
+    assert ev.branch_idx == 0
+
+
+def test_fatrace_stderr_drain_surfaces_denied_watch(tmp_path):
+    from types import SimpleNamespace
+
+    c = _collector(tmp_path)
+    proc = SimpleNamespace(stderr=iter([b"fatrace: Failed to add watch for /: Operation not permitted\n"]))
+
+    c._drain_fatrace_stderr(proc)
+
+    assert c._fatrace_warning is not None
+    assert "Operation not permitted" in c._fatrace_warning
+    assert any("Operation not permitted" in line for line in c._fatrace_stderr)
+
+
+def test_fatrace_exit_is_noted_with_stderr_tail(tmp_path):
+    from types import SimpleNamespace
+
+    c = _collector(tmp_path)
+    c._fatrace_stderr.append("fanotify: boom")
+    proc = SimpleNamespace(poll=lambda: 1)
+
+    c._note_fatrace_exit(proc)
+
+    assert c._fatrace_error is not None
+    assert "exited (code 1)" in c._fatrace_error
+    assert "fanotify: boom" in c._fatrace_error
+
+
+def test_on_mmap_unreadable_maps_counts_faults_and_sets_notice(tmp_path):
+    _real_file(tmp_path)
+    c = _collector(tmp_path)
+    c._sampler = IOWaitSampler([[]], [0], 10)
+    cast(Any, c._mmap_watcher).resolve_path = lambda pid, ino: None
+    c._mmap_watcher.maps_denied.add(99)
+
+    c._on_mmap(99, 1234, 5)
+
+    assert c._mmap_unreadable == 5
+    assert c._mmap_notice is not None and "unreadable" in c._mmap_notice
+
+
 def test_unresolved_mmap_is_reported_once(tmp_path, caplog):
     """Faults that cannot be named must be visible, not silently dropped."""
     c = _collector(tmp_path)
@@ -421,5 +474,7 @@ def test_unresolved_mmap_is_reported_once(tmp_path, caplog):
 
     c._mmap_notice = None
     c._on_mmap(99, 1235, 1)
-    assert c._mmap_notice is None  # only the first one is shouted about
+    # The notice persists and carries the running count; only the log
+    # warning is once-only.
+    assert c._mmap_notice is not None and "(2)" in c._mmap_notice
     assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1

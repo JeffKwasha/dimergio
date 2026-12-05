@@ -343,6 +343,10 @@ class Collector:
 
         self._mmap_notice: str | None = None
         self._mmap_unresolved = 0
+        self._mmap_unreadable = 0
+        self._fatrace_error: str | None = None
+        self._fatrace_warning: str | None = None
+        self._fatrace_stopped = False
         self._mmap_watcher = MmapWatcher(
             path_ok=lambda p: self._paths.tracked(p) is not None,
             use_sudo=use_sudo,
@@ -450,6 +454,28 @@ class Collector:
             cmd = ["sudo", "-n"] + cmd
         return cmd
 
+    def _drain_fatrace_stderr(self, proc) -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for raw in proc.stderr:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                self._fatrace_stderr.append(line)
+                if "Operation not permitted" in line and self._fatrace_warning is None:
+                    self._fatrace_warning = f"fatrace denied a watch: {line}"
+                    logger.warning("%s", self._fatrace_warning)
+        except (OSError, ValueError):
+            pass
+
+    def _note_fatrace_exit(self, proc) -> None:
+        if self._fatrace_stopped or self._fatrace_error is not None:
+            return
+        tail = self._fatrace_stderr[-1] if self._fatrace_stderr else "no output"
+        self._fatrace_error = f"fatrace exited (code {proc.poll()}): {tail}"
+        logger.warning("%s", self._fatrace_error)
+
     def start_fatrace(self, sampler: IOWaitSampler) -> None:
         """Spawn fatrace and its reader thread together so pause/resume can
         never leave a running fatrace with no reader.
@@ -473,13 +499,11 @@ class Collector:
                         logger.info("  → event: br=%d pid=%d path=%s", event.branch_idx, event.pid, event.file_path)
                 elif self._verbose:
                     logger.info("  → dropped")
+            self._note_fatrace_exit(self._fatrace_proc)
 
         def stderr_drain() -> None:
-            assert self._fatrace_proc is not None and self._fatrace_proc.stderr is not None
-            for raw in self._fatrace_proc.stderr:
-                line = raw.decode("utf-8", errors="replace").strip()
-                if line:
-                    self._fatrace_stderr.append(line)
+            assert self._fatrace_proc is not None
+            self._drain_fatrace_stderr(self._fatrace_proc)
 
         try:
             self._fatrace_proc = subprocess.Popen(
@@ -541,6 +565,7 @@ class Collector:
     def stop_fatrace(self) -> None:
         if self._fatrace_proc is None:
             return
+        self._fatrace_stopped = True
         self._fatrace_proc.terminate()
         try:
             self._fatrace_proc.wait(timeout=2)
@@ -786,9 +811,6 @@ class Collector:
 
         def _build_browse(now: float) -> Panel:
             nonlocal focus, proc_scroll, proc_selected, flash_msg, flash_at
-            if self._mmap_notice is not None:
-                _set_flash(self._mmap_notice)
-                self._mmap_notice = None
             _SORT_LABEL = {"reads": "READS", "iowait": "IOWAIT", "iowait_per_mb": "IOW/MB"}
             _PROC_SORT_LABEL = {"mmap": "MMAP", "reads": "READS", "iowait": "IOWAIT"}
             elapsed = _fmt_duration(now - start_time)
@@ -802,7 +824,18 @@ class Collector:
             else:
                 status_text = ""
                 status_style = "dim"
-                if self.is_monitoring:
+                # Helper-health problems stay visible until they clear;
+                # a quiet session must look broken, not merely idle.
+                if self._fatrace_error is not None:
+                    status_text = self._fatrace_error
+                    status_style = "bold red"
+                elif self._mmap_notice is not None:
+                    status_text = self._mmap_notice
+                    status_style = "bold yellow"
+                elif self._fatrace_warning is not None:
+                    status_text = self._fatrace_warning
+                    status_style = "bold yellow"
+                elif self.is_monitoring:
                     if not self._pid_stats:
                         if now - start_time > 3:
                             status_text = "No reads detected — fatrace may need --sudo"
@@ -1129,9 +1162,15 @@ class Collector:
             if key == KEYS.MMAP:
                 if not self._mmap_watcher.available:
                     reason = self._mmap_watcher.last_error or "tracer not available"
+                    self._mmap_notice = f"mmap: {reason}"
                     _set_flash(f"mmap: {reason}")
                     return False
                 self._mmap_watcher.scan()
+                if self._mmap_watcher.scan_unreadable:
+                    self._mmap_notice = (
+                        f"mmap scan: {self._mmap_watcher.scan_unreadable} process(es) unreadable "
+                        "(different user) — run dimergio via sudo to trace them"
+                    )
                 _focus_procs()
                 return False
 
@@ -1163,7 +1202,10 @@ class Collector:
                             elif not self._mmap_watcher.enable(pid, self._on_mmap):
                                 reason = self._mmap_watcher.last_error or "unknown reason"
                                 logger.warning("mmap tracing for pid %d could not start: %s", pid, reason)
+                                self._mmap_notice = f"mmap tracing for pid {pid} could not start: {reason}"
                                 _set_flash(f"mmap: {reason}")
+                            else:
+                                self._mmap_notice = None
                     return False
 
             sorted_f = _sorted_files()
@@ -1317,7 +1359,7 @@ class Collector:
         uid = int(m.group("uid"))
         path_str = m.group("path")
 
-        if not self.use_sudo and uid != self._my_uid:
+        if uid != self._my_uid and not self.use_sudo and os.geteuid() != 0:
             if self._verbose:
                 logger.info("  parse: uid=%d != my_uid=%d path=%s", uid, self._my_uid, path_str[:80])
             return None
@@ -1411,7 +1453,18 @@ class Collector:
             return
         path = self._mmap_watcher.resolve_path(pid, addr)
         if path is None:
-            self._note_unresolved_mmap()
+            if pid in self._mmap_watcher.maps_denied:
+                first = self._mmap_unreadable == 0
+                self._mmap_unreadable += count
+                self._mmap_notice = (
+                    f"mmap faults unresolved ({self._mmap_unreadable} faults): "
+                    f"/proc/{pid}/maps unreadable (different user?) — "
+                    "run dimergio via sudo to resolve them"
+                )
+                if first:
+                    logger.warning("%s", self._mmap_notice)
+            else:
+                self._note_unresolved_mmap(pid)
             return
         norm = self._paths.tracked(path)
         if norm is None:
@@ -1435,10 +1488,12 @@ class Collector:
         acc.observe_n(ts, count)
         self._sampler.record_event(branch_idx, (norm, pid), count)
 
-    def _note_unresolved_mmap(self) -> None:
+    def _note_unresolved_mmap(self, pid: int) -> None:
         self._mmap_unresolved += 1
-        if self._mmap_unresolved != 1:
-            return
-        reason = "mmap faults seen but no mapping matched the faulting address"
-        logger.warning("%s", reason)
+        reason = (
+            f"mmap faults unresolved ({self._mmap_unresolved}): "
+            f"no mapping matched the faulting address (pid {pid})"
+        )
+        if self._mmap_unresolved == 1:
+            logger.warning("%s", reason)
         self._mmap_notice = reason

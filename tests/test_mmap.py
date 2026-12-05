@@ -52,6 +52,31 @@ def test_scan_skips_process_without_mapping(monkeypatch):
     assert w.scan() == []
 
 
+def test_build_addr_map_permission_denied_records_pid():
+    w = _watcher()
+    with mock.patch("builtins.open", side_effect=PermissionError("denied")):
+        assert w._build_addr_map(4242) == {}
+    assert 4242 in w.maps_denied
+
+
+def test_scan_counts_unreadable_processes(monkeypatch):
+    w = _watcher()
+    monkeypatch.setattr(os, "listdir", lambda _: ["4242", "100"])
+    monkeypatch.setattr(mm, "proc_comm", lambda pid: "fakeproc")
+    monkeypatch.setattr(mm, "_proc_io_read_bytes", lambda pid: 0)
+
+    real_open = io.open
+
+    def fake_open(path, *a, **kw):
+        if str(path).endswith("/maps"):
+            raise PermissionError("denied")
+        return real_open(path, *a, **kw)
+
+    with mock.patch("builtins.open", side_effect=fake_open):
+        assert w.scan() == []
+    assert w.scan_unreadable == 2
+
+
 def test_proc_io_read_bytes_parses():
     with mock.patch("builtins.open", return_value=io.StringIO(
         "rchar: 100\nwchar: 50\nread_bytes: 4242\nwrite_bytes: 10\n"

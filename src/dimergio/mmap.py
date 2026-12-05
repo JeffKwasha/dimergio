@@ -73,6 +73,10 @@ class MmapWatcher:
         self._stderr_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._watching: set[int] = set()
+        # Pids whose /proc/<pid>/maps could not be read (different user):
+        # their faults arrive but can never be resolved to paths.
+        self.maps_denied: set[int] = set()
+        self.scan_unreadable: int = 0
         # pid -> (mapping start -> path, when the map was built)
         self._map_cache: dict[int, tuple[dict[int, Path], float]] = {}
         self._candidates: list[MmapCandidate] = []
@@ -137,6 +141,7 @@ class MmapWatcher:
         scans; a rate would collapse to zero.
         """
         totals: list[MmapCandidate] = []
+        unreadable = 0
         for entry in os.listdir("/proc"):
             if not entry.isdigit():
                 continue
@@ -147,9 +152,21 @@ class MmapWatcher:
             rb = _proc_io_read_bytes(pid)
             if rb > 0 and self._has_mapping_under_data(pid):
                 totals.append(MmapCandidate(pid=pid, process_name=name, read_bytes=rb))
+            else:
+                # Distinguish "no I/O" from "another user's process":
+                # /proc/<pid>/maps is owner-only, so a PermissionError
+                # here means this pid can never be a resolvable candidate.
+                try:
+                    with open(f"/proc/{pid}/maps"):
+                        pass
+                except PermissionError:
+                    unreadable += 1
+                except OSError:
+                    pass
         totals.sort(key=lambda c: c.read_bytes, reverse=True)
         with self._lock:
             self._candidates = totals
+            self.scan_unreadable = unreadable
         return totals
 
     def _has_mapping_under_data(self, pid: int) -> bool:
@@ -184,6 +201,15 @@ class MmapWatcher:
                 return False
             self._watching.add(pid)
             self._send(f"+{pid}\n")
+            if self._proc is not None and isinstance(self._proc.poll(), int):
+                self._watching.discard(pid)
+                self.last_error = (
+                    self._stderr_tail[-1] if self._stderr_tail else "mmap tracer exited"
+                )
+                logger.warning("%s", self.last_error)
+                if self._on_failure is not None:
+                    self._on_failure(self.last_error)
+                return False
         return True
 
     def disable(self, pid: int) -> None:
@@ -414,6 +440,10 @@ class MmapWatcher:
                     except ValueError:
                         continue
                     d[start] = Path(parts[5])
+        except PermissionError:
+            self.maps_denied.add(pid)
         except OSError:
             pass
+        else:
+            self.maps_denied.discard(pid)
         return d

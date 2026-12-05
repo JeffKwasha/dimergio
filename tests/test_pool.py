@@ -181,6 +181,33 @@ def test_discover_warns_and_drops_missing_and_non_dir(tmp_path, monkeypatch, cap
     assert str(afile) in caplog.text
 
 
+def test_cmdline_pools_prefilters_by_comm(tmp_path):
+    a, b = _dirs(tmp_path, "a", "b")
+    mountpoint = tmp_path / "pool"
+    mountpoint.mkdir(exist_ok=True)
+    root = tmp_path / "proc"
+    # A mergerfs process: cmdline is read and parsed.
+    real = root / "123"
+    real.mkdir(parents=True)
+    (real / "stat").write_bytes(b"123 (mergerfs) S 1 123 123 0 -1 4194304")
+    (real / "cmdline").write_bytes(
+        b"mergerfs\x00" + f"{a}:{b}=NC".encode() + b"\x00" + str(mountpoint).encode() + b"\x00"
+    )
+    # A non-mergerfs process whose cmdline mentions mergerfs: never read.
+    fake = root / "124"
+    fake.mkdir(parents=True)
+    (fake / "stat").write_bytes(b"124 (llama-server) S 1 124 124 0 -1 4194304")
+    (fake / "cmdline").write_bytes(
+        b"llama-server\x00mergerfs\x00/x:/y\x00/mnt/elsewhere\x00"
+    )
+
+    pools = pool_mod._cmdline_pools(MountTable([]), proc_root=root)
+
+    assert list(pools) == [str(mountpoint.resolve())]
+    pool = pools[str(mountpoint.resolve())]
+    assert [br.mode for br in pool.branches] == ["RW", "NC"]
+
+
 def test_parse_cmdline_option_before_positionals(tmp_path):
     a, b = _dirs(tmp_path, "a", "b")
     mount = tmp_path / "pool"
