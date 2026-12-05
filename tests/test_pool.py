@@ -1,9 +1,13 @@
-"""MountTable: /proc/mounts parsing, prefix resolution, volume roots."""
+"""MountTable, branch-spec parsing, and pool discovery."""
 
+import logging
 from pathlib import Path
 
+import pytest
+
+from dimergio import pool as pool_mod
 from dimergio.model import Branch
-from dimergio.pool import Mount, MountTable
+from dimergio.pool import Mount, MountTable, parse_branch_spec
 
 
 def _mount(source, mountpoint, fstype="btrfs", subvol=""):
@@ -61,3 +65,143 @@ def test_volume_roots_subvolume_and_subdirectory_of_subvolume():
         (Path("/mnt/dev/HGST_r1"), Path("@/ai")),
         (Path("/mnt/dev/HGST_r1"), Path("@/ai/sub")),
     ]
+
+
+def _dirs(tmp_path, *names):
+    paths = []
+    for name in names:
+        p = tmp_path / name
+        p.mkdir(parents=True, exist_ok=True)
+        paths.append(p)
+    return paths
+
+
+@pytest.mark.parametrize("suffix,mode", [
+    ("", "RW"),
+    ("=RW", "RW"),
+    ("=RO", "RO"),
+    ("=NC", "NC"),
+    ("=RW,10G", "RW"),
+    ("=NC,4G", "NC"),
+    ("=RO,1234", "RO"),
+])
+def test_parse_branch_spec_modes(tmp_path, suffix, mode):
+    (branch,) = _dirs(tmp_path, "a")
+
+    specs = parse_branch_spec(f"{branch}{suffix}")
+
+    assert [(s.path, s.mode) for s in specs] == [(branch.resolve(), mode)]
+
+
+def test_parse_branch_spec_invalid_suffix_is_literal_path(tmp_path):
+    (branch,) = _dirs(tmp_path, "a=ROSE")
+
+    specs = parse_branch_spec(f"{branch}")
+
+    assert [(s.path, s.mode) for s in specs] == [(branch.resolve(), "RW")]
+
+
+def test_parse_branch_spec_equals_in_path_with_valid_mode(tmp_path):
+    (branch,) = _dirs(tmp_path, "a=b")
+
+    specs = parse_branch_spec(f"{branch}=NC")
+
+    assert [(s.path, s.mode) for s in specs] == [(branch.resolve(), "NC")]
+
+
+def test_parse_branch_spec_glob_expands_and_skips_files(tmp_path):
+    a, b = _dirs(tmp_path, "disk0", "disk1")
+    (tmp_path / "afile").write_text("x")
+
+    specs = parse_branch_spec(f"{tmp_path}/*=NC")
+
+    assert [(s.path, s.mode) for s in specs] == [(a.resolve(), "NC"), (b.resolve(), "NC")]
+
+
+def test_parse_branch_spec_no_glob_match_keeps_literal(tmp_path):
+    missing = tmp_path / "not-created-yet"
+
+    specs = parse_branch_spec(f"{missing}=RO")
+
+    assert [(s.path, s.mode) for s in specs] == [(missing, "RO")]
+
+
+def test_parse_branch_spec_dedupes_keeping_first_mode(tmp_path):
+    (branch,) = _dirs(tmp_path, "a")
+
+    specs = parse_branch_spec(f"{branch}=NC:{branch}=RW")
+
+    assert [(s.path, s.mode) for s in specs] == [(branch.resolve(), "NC")]
+
+
+def _fake_mounts(tmp_path):
+    mount = Mount(source="TESTPOOL", mountpoint=tmp_path / "pool", fstype="fuse.mergerfs")
+    return MountTable([mount]), tmp_path / "pool"
+
+
+def test_discover_via_runtime_xattr(tmp_path, monkeypatch):
+    a, b = _dirs(tmp_path, "a", "b")
+    mounts, mountpoint = _fake_mounts(tmp_path)
+    monkeypatch.setattr(pool_mod, "_cmdline_pools", lambda mounts: {})
+    monkeypatch.setattr(
+        pool_mod, "_runtime_config",
+        lambda mp: ("TESTPOOL", f"{a}=RW:{b}=NC"),
+    )
+
+    (pool,) = pool_mod.discover_pools(mounts)
+
+    assert pool.mount == mountpoint.resolve()
+    assert [str(br.path) for br in pool.branches] == [str(a.resolve()), str(b.resolve())]
+    assert [br.mode for br in pool.branches] == ["RW", "NC"]
+
+
+def test_discover_warns_and_drops_missing_and_non_dir(tmp_path, monkeypatch, caplog):
+    (a,) = _dirs(tmp_path, "a")
+    afile = tmp_path / "afile"
+    afile.write_text("x")
+    mounts, _ = _fake_mounts(tmp_path)
+    missing = tmp_path / "missing"
+    monkeypatch.setattr(pool_mod, "_cmdline_pools", lambda mounts: {})
+    monkeypatch.setattr(
+        pool_mod, "_runtime_config",
+        lambda mp: ("TESTPOOL", f"{a}:{missing}=NC:{afile}"),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="dimergio.pool"):
+        (pool,) = pool_mod.discover_pools(mounts)
+
+    assert [br.path for br in pool.branches] == [a.resolve()]
+    assert str(missing) in caplog.text
+    assert str(afile) in caplog.text
+
+
+def test_parse_cmdline_option_before_positionals(tmp_path):
+    a, b = _dirs(tmp_path, "a", "b")
+    mount = tmp_path / "pool"
+
+    parsed = pool_mod._parse_cmdline([
+        "mergerfs", "-f", "-o", "fsname=TESTPOOL,cache.attr=9",
+        f"{a}:{b}=NC", str(mount),
+    ])
+
+    assert parsed == (mount, "TESTPOOL", f"{a}:{b}=NC")
+
+
+def test_parse_cmdline_multi_positional_branches(tmp_path):
+    a, b = _dirs(tmp_path, "a", "b")
+    mount = tmp_path / "pool"
+
+    parsed = pool_mod._parse_cmdline(["mergerfs", str(a), f"{b}=RO", str(mount)])
+
+    assert parsed == (mount, mount.name, f"{a}:{b}=RO")
+
+
+def test_parse_cmdline_mountpoint_option(tmp_path):
+    (a,) = _dirs(tmp_path, "a")
+    mount = tmp_path / "pool"
+
+    parsed = pool_mod._parse_cmdline([
+        "mergerfs", "-o", f"mountpoint={mount}", str(a),
+    ])
+
+    assert parsed == (mount, mount.name, str(a))

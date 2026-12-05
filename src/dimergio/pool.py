@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import glob
+import logging
 import os
 import re
 import sys
@@ -9,6 +11,8 @@ from pathlib import Path
 
 from .model import SPEED_WEIGHTS, Branch, Pool, speed_class_for
 from .state import StateManager
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,79 +290,195 @@ def pool_rel(path: Path, mount: Path) -> str:
     return str(rel) if rel is not None else path.name
 
 
-def discover_pools() -> list[Pool]:
-    pools_by_mount: dict[str, Pool] = {}
-    mounts = MountTable.read()
+@dataclass(frozen=True, slots=True)
+class BranchSpec:
+    path: Path
+    mode: str = "RW"
 
-    for proc_dir in Path("/proc").iterdir():
+
+_MODE_SUFFIX_RE = re.compile(r"^(RW|RO|NC)(?:,[0-9]+[BbKkMmGgTt]?)?$")
+
+
+def parse_branch_spec(spec: str) -> list[BranchSpec]:
+    """Parse a mergerfs branch spec into (path, mode) pairs.
+
+    Tokens are colon-separated; each token's last ``=`` introduces an
+    optional ``MODE[,SIZE]`` suffix, stripped only when it validates.
+    Path portions are glob-expanded and realpath'd; non-directories are
+    skipped with a warning (as mergerfs does). A glob with no matches
+    yields its literal path.
+    """
+    specs: list[BranchSpec] = []
+    seen: set[Path] = set()
+    for token in spec.split(":"):
+        if not token:
+            continue
+        path_part, sep, suffix = token.rpartition("=")
+        match = _MODE_SUFFIX_RE.match(suffix) if sep else None
+        mode = match.group(1) if match else "RW"
+        pattern = path_part if match else token
+        for matched in sorted(glob.glob(pattern)) or [pattern]:
+            path = Path(matched)
+            resolved = path.resolve() if path.exists() else path
+            if resolved in seen:
+                continue
+            if resolved.exists() and not resolved.is_dir():
+                logger.warning("branch %s is not a directory — skipping", resolved)
+                continue
+            seen.add(resolved)
+            specs.append(BranchSpec(path=resolved, mode=mode))
+    return specs
+
+
+def _runtime_config(mountpoint: Path) -> tuple[str, str] | None:
+    """(fsname, branch spec) from a live pool's .mergerfs xattrs, or None."""
+    pseudo = mountpoint / ".mergerfs"
+    try:
+        branches = os.getxattr(pseudo, "user.mergerfs.branches")
+    except OSError:
+        return None
+    try:
+        name = os.getxattr(pseudo, "user.mergerfs.fsname").decode("utf-8", errors="replace")
+    except OSError:
+        name = ""
+    return (name or mountpoint.name, branches.decode("utf-8", errors="replace"))
+
+
+def _build_pool(mountpoint: Path, name: str, specs: list[BranchSpec], mounts: MountTable) -> Pool | None:
+    branches: list[Branch] = []
+    for spec in specs:
+        bp = spec.path
+        if not bp.exists():
+            logger.warning("pool %s: branch %s does not exist — skipping", mountpoint, bp)
+            continue
+        dev = mounts.device_for(bp)
+        rotational = _rotational(dev) if dev else True
+        speed_class = speed_class_for(dev or "", rotational)
+
+        try:
+            sv = os.statvfs(bp)
+            total = sv.f_frsize * sv.f_blocks
+            free = sv.f_frsize * sv.f_bavail
+        except OSError:
+            total = 0
+            free = 0
+
+        branches.append(Branch(
+            path=bp,
+            device=dev or "",
+            rotational=rotational,
+            mode=spec.mode,
+            total_bytes=total,
+            free_bytes=free,
+            speed_class=speed_class,
+            speed_weight=SPEED_WEIGHTS[speed_class],
+        ))
+
+    if not branches:
+        logger.error("pool %s: no usable branches", mountpoint)
+        return None
+    return Pool(mount=mountpoint, name=name.upper(), branches=branches)
+
+
+def _parse_cmdline(args: list[str]) -> tuple[Path, str, str] | None:
+    """(mountpoint, fsname, branch spec) from a mergerfs argv, or None.
+
+    Option arguments (`-o` values, flags) may precede the positionals;
+    of the positional tokens the last is the mountpoint and everything
+    before it, joined by `:`, is the branch spec. `-o mountpoint=` /
+    `-o branches=` override the positional forms.
+    """
+    positionals: list[str] = []
+    opts: dict[str, str] = {}
+    i = 1
+    while i < len(args):
+        tok = args[i]
+        if tok == "-o" and i + 1 < len(args):
+            value = args[i + 1]
+            i += 2
+        elif tok.startswith("-o") and len(tok) > 2:
+            value = tok[2:].lstrip("=")
+            i += 1
+        elif tok.startswith("-"):
+            i += 1
+            continue
+        else:
+            positionals.append(tok)
+            i += 1
+            continue
+        for part in value.split(","):
+            if "=" in part:
+                key, _, val = part.partition("=")
+                opts[key] = val
+
+    mountpoint = opts.get("mountpoint")
+    if mountpoint:
+        spec_tokens = positionals
+    elif len(positionals) >= 2:
+        mountpoint = positionals[-1]
+        spec_tokens = positionals[:-1]
+    else:
+        return None
+
+    spec = opts.get("branches") or ":".join(spec_tokens)
+    if not mountpoint or not spec:
+        return None
+    return Path(mountpoint), opts.get("fsname") or Path(mountpoint).name, spec
+
+
+def _cmdline_pools(mounts: MountTable, proc_root: Path = Path("/proc")) -> dict[str, Pool]:
+    pools: dict[str, Pool] = {}
+    specs_by_mount: dict[str, str] = {}
+    for proc_dir in sorted(proc_root.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else -1):
         if not proc_dir.name.isdigit():
             continue
         try:
             cmdline = (proc_dir / "cmdline").read_bytes()
         except OSError:
             continue
-
-        args = cmdline.split(b"\x00")
-        if not args:
+        args = [a.decode("utf-8", errors="replace") for a in cmdline.split(b"\x00") if a]
+        if not args or "mergerfs" not in Path(args[0]).name:
             continue
-        name = args[0].decode("utf-8", errors="replace")
-        if "mergerfs" not in name and name != "mergerfs":
+        parsed = _parse_cmdline(args)
+        if parsed is None:
             continue
-
-        # Parse: mergerfs branch1:branch2 mountpoint -o options
-        args_str = [a.decode("utf-8", errors="replace") for a in args if a]
-        if len(args_str) < 3:
+        mount_path, name, spec = parsed
+        key = str(mount_path.resolve())
+        if key in specs_by_mount:
+            if specs_by_mount[key] != spec:
+                logger.warning("conflicting mergerfs branch specs for %s — keeping the first", mount_path)
             continue
+        pool = _build_pool(mount_path.resolve(), name, parse_branch_spec(spec), mounts)
+        if pool is not None:
+            pools[key] = pool
+            specs_by_mount[key] = spec
+    return pools
 
-        branch_spec = args_str[1]
-        mount_point = args_str[2]
 
-        all_opts = " ".join(args_str[3:])
-        m = re.search(r"\bfsname=([^,\s]+)", all_opts)
-        name = m.group(1) if m else Path(mount_point).name
+def discover_pools(mounts: MountTable | None = None) -> list[Pool]:
+    """All mergerfs pools: live runtime config first, cmdline scan as fallback."""
+    mounts = mounts or MountTable.read()
+    pools: dict[str, Pool] = {}
 
-        branch_paths = [Path(p) for p in branch_spec.split(":")]
-        branches: list[Branch] = []
-        for bp in branch_paths:
-            if not bp.exists():
-                continue
-            dev = mounts.device_for(bp)
-            rotational = _rotational(dev) if dev else True
-            speed_class = speed_class_for(dev or "", rotational)
+    for mount in mounts.mergerfs_mountpoints():
+        config = _runtime_config(mount.mountpoint)
+        if config is None:
+            continue
+        name, spec = config
+        pool = _build_pool(mount.mountpoint.resolve(), name, parse_branch_spec(spec), mounts)
+        if pool is not None:
+            pools[str(pool.mount)] = pool
 
-            try:
-                sv = os.statvfs(bp)
-                total = sv.f_frsize * sv.f_blocks
-                free = sv.f_frsize * sv.f_bavail
-            except OSError:
-                total = 0
-                free = 0
+    for key, pool in _cmdline_pools(mounts).items():
+        pools.setdefault(key, pool)
 
-            branches.append(Branch(
-                path=bp,
-                device=dev or "",
-                rotational=rotational,
-                total_bytes=total,
-                free_bytes=free,
-                speed_class=speed_class,
-                speed_weight=SPEED_WEIGHTS[speed_class],
-            ))
-
-        if branches:
-            mp_key = str(Path(mount_point).resolve())
-            pools_by_mount[mp_key] = Pool(
-                mount=Path(mount_point),
-                name=name.upper(),
-                branches=branches,
-            )
-
-    return list(pools_by_mount.values())
+    return list(pools.values())
 
 
 def find_pool(mount_point: str | Path) -> Pool | None:
-    target = str(Path(mount_point).resolve())
+    target = Path(mount_point).resolve()
     for pool in discover_pools():
-        if str(pool.mount) == target:
+        if pool.mount == target:
             return pool
     return None
 

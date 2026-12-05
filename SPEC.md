@@ -108,11 +108,49 @@ BROWSE mode ────────────────────── L
 
 ### 4.1 Find mergerfs pools
 
-Parse `/proc/mounts` for filesystems of type `fuse.mergerfs`. Extract:
+Discovery hierarchy, authoritative source first:
 
-- Mount point (e.g. `/mnt/games`)
-- `fsname=` from super options (pool alias)
-- Branch paths from `device` field (colon-separated)
+1. Enumerate `fuse.mergerfs` mounts from the `MountTable` (deduped by
+   mountpoint). For each, read the live runtime config:
+   `user.mergerfs.branches`, `user.mergerfs.fsname`, and
+   `user.mergerfs.mountpoint` from `<mountpoint>/.mergerfs`. This value is
+   mergerfs' effective configuration — glob-expanded, realpath'd, with an
+   explicit mode per branch — and reflects runtime branch changes that the
+   startup command line cannot show.
+2. Fallback when the xattrs are unavailable (older mergerfs, unreadable
+   mount): scan `/proc/*/cmdline` for mergerfs processes. Option arguments
+   (`-o` values, flags such as `-f`) are skipped; of the remaining
+   positional tokens the last is the mountpoint and everything before it,
+   joined by `:`, is the branch spec. `fsname=` comes from the options.
+
+`Pool.mount` is stored resolved (symlinks canonicalized), so a symlinked
+pool path still matches.
+
+#### Branch spec grammar
+
+The spec is a colon-separated list of tokens. Each token is
+`path[=MODE[,SIZE]]` (mergerfs 2.41.1): split on the **last** `=`; the
+suffix is stripped only when it validates as a mode (`RW`, `RO`, `NC`,
+exact) optionally followed by `,SIZE` (digits with an optional
+`B/K/M/G/T` suffix, parsed and discarded — dimergio does not use
+per-branch minfreespace). A token whose suffix does not validate is a
+literal path, so directory names containing `=` survive.
+
+Modes: `RW` participates in all mergerfs policies; `RO` is excluded from
+create/action policies; `NC` (no-create) is excluded from create
+policies only. Dimergio writes directly to branch paths, bypassing
+mergerfs policies — managing `NC` branches is its purpose, so `NC`
+branches remain eligible manual move targets. `RO` branches are excluded
+as move targets (Section 8).
+
+Each path portion is glob-expanded; every match must be a directory
+(non-directories are warned about and skipped, matching mergerfs) and is
+realpath'd. A token with no glob matches is treated as a literal path.
+
+A configured branch that does not currently exist is **warned about by
+name and dropped** for the current session; it is never dropped silently.
+(Retaining missing branches as first-class data is a future milestone —
+see Section 14.)
 
 ### 4.2 Map branches to block devices
 
@@ -914,8 +952,9 @@ Undo migrations. Without `--all`, shows a numbered list and lets you pick.
 }
 ```
 
-Created on first run with defaults if absent. Unknown keys are ignored and
-missing keys are filled from these defaults.
+Optional: when absent, the defaults above are used and no file is written
+(reading config never creates it). Unknown keys are ignored and missing
+keys are filled from these defaults.
 
 `symlink_depth` is the directory depth walked once at startup from the data
 path to build the display-name map, so a file can be labelled by the symlink a
@@ -943,3 +982,16 @@ user actually opens. `0` disables the walk, which also disables symlink naming.
 - No file integrity verification beyond size comparison (optional SHA256 with --verify)
 - No byte-range tracking (fatrace does not output byte counts)
 - No actions during monitoring — TUI is read-only during observation
+
+## 14. Future milestones
+
+- **Branch existence as first-class data.** Mergerfs retains configured
+  branches that do not currently exist (they may become usable when the
+  underlying filesystem mounts). Discovery should retain them too, with
+  existence captured on the branch, instead of warning and dropping them
+  as Section 4.1 does today.
+- **TUI extraction and glow-up.** The browse/preview state machine lives
+  in a closure inside the collector. Extracting it into its own module
+  with an explicit state object — and revisiting its presentation — is a
+  dedicated milestone, deliberately not folded into the pool-identity
+  rectification.

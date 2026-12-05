@@ -337,8 +337,8 @@ on candidate count.
 
 ## Configuration
 
-On first run dimergio creates `~/.config/dimergio/config.json` with
-defaults:
+If `~/.config/dimergio/config.json` is absent, dimergio uses these
+defaults and writes nothing — reading config never creates the file:
 
 ```json
 {
