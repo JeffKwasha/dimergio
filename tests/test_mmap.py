@@ -374,7 +374,7 @@ def test_missing_tracer_says_how_to_build_it(monkeypatch, tmp_path):
     monkeypatch.setattr(mm.shutil, "which", lambda name: None)
     w = MmapWatcher(path_ok=lambda p: True)
     assert w.enable(101, lambda *a: None) is False
-    assert "make -C src/dimergio/bpf install" in (w.last_error or "")
+    assert f"make -C {tmp_path.parent / 'bpf'} install" in (w.last_error or "")
 
 
 def test_package_bin_wins_over_path(monkeypatch, tmp_path):

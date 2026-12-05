@@ -45,30 +45,40 @@ uv tool install .
 ```
 
 Dimergio's helper binaries — the fatrace capability copy and the optional
-`dimergio-mmap` tracer — live in the installed package's `bin/`. That makes
-them dimergio's own: `uv tool uninstall dimergio` removes them with the
-package, and an upgrade replaces the directory, after which dimergio prints
-the setup commands again the next time they are missing. A venv-level
-uninstall (`uv pip uninstall`, `pip uninstall`) removes only the package's
-recorded files and leaves `dimergio/bin/` behind — delete that directory
-yourself.
+`dimergio-mmap` tracer — live in the package's `bin/`; an editable install
+puts that inside the checkout (`src/dimergio/bin/`). Without an editable
+install, `uv tool uninstall dimergio` deletes the whole tool environment and
+an upgrade installs a fresh package tree, so the binaries go with it and
+dimergio prints the setup commands again the next time they are missing. An
+editable install keeps them in the checkout, where uninstall and upgrade
+leave them alone; delete `src/dimergio/bin/` yourself if you want them gone.
+A venv-level uninstall (`uv pip uninstall`, `pip uninstall`) removes only the
+package's recorded files and likewise leaves `dimergio/bin/` behind.
 
 The optional mmap tracer is built from source. Skip it if you only need
-fatrace reads; dimergio runs without it.
+fatrace reads; dimergio runs without it. The wheel ships the tracer's `bpf/`
+sources but no binary, so build it from the package that is actually
+imported — for a normal tool install that is the copy under the tool
+environment, not your checkout:
 
 ```bash
-make -C src/dimergio/bpf install
+make -C "<package>/bpf" install
 ```
+
+`<package>` is the directory holding dimergio's `__init__.py`; dimergio names
+the exact path when the tracer is missing. An editable install
+(`uv tool install -e .`) keeps the package in the checkout, so
+`make -C src/dimergio/bpf install` is the same command there.
 
 `make install` builds the tracer and places it beside the fatrace copy —
 nothing in `/usr/local/bin`, no sudo — then prints the `setcap` command to
 run. Set `DIMERGIO_MMAP_BIN` to use a tracer that is somewhere else on disk.
 
-For developers working on dimergio itself, an editable install keeps the
-package in the checkout:
+For developers working on dimergio itself, install the checkout editable so
+the package, its `bpf/` sources and its `bin/` stay in one place:
 
 ```bash
-uv pip install -e .
+uv tool install -e .
 ```
 
 ### fatrace

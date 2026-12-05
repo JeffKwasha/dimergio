@@ -49,7 +49,7 @@ class MmapWatcher:
     """Detect mmap (page-fault) reads that fanotify/fatrace never see.
 
     fanotify does not report mmap(2) accesses, so MmapWatcher counts page
-    faults per (pid, inode) with a CO-RE eBPF tracer (``dimergio-mmap``) and
+    faults per (pid, mapping start) with a CO-RE eBPF tracer (``dimergio-mmap``) and
     hands them to the normal accumulation pipeline. Cost scales with faults.
     """
 
@@ -90,8 +90,8 @@ class MmapWatcher:
             candidate = shutil.which("dimergio-mmap")
         if candidate is None:
             self.last_error = (
-                "dimergio-mmap not found: build it with "
-                "`make -C src/dimergio/bpf install`"
+                f"dimergio-mmap not found: build it with "
+                f"`make -C {_PACKAGE_BIN.parent / 'bpf'} install`"
             )
             return None
         if not os.access(candidate, os.X_OK):

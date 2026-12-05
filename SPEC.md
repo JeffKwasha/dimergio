@@ -537,11 +537,14 @@ without calling `filemap_fault()`, so a deeper hook misses every re-read of an
 already cached file. The in-kernel filter keeps only watched PIDs, file-backed
 mappings (`vm_file` set) and non-write faults (`FAULT_FLAG_WRITE` clear).
 
-The tracer is built from `src/dimergio/bpf` (C sources and Makefile, shipped
-as package data) and `make install` puts it in the package's `bin/` beside
-the fatrace copy — one dimergio-owned location, removed with an uninstall,
-nothing under `/usr/local/bin`. Lookup order: `DIMERGIO_MMAP_BIN`, the
-package copy, then `PATH`. Build products are not tracked in git.
+The tracer is built from the package's `bpf/` directory (C sources and
+Makefile, shipped as package data; no binary is packaged) and `make install`
+puts it in that package's `bin/` beside the fatrace copy — one
+dimergio-owned location, removed with an uninstall, nothing under
+`/usr/local/bin`. An editable install's `bpf/` is the checkout's, so
+`make -C src/dimergio/bpf install` and `make -C <package>/bpf install` are
+the same command there. Lookup order: `DIMERGIO_MMAP_BIN`, the package copy,
+then `PATH`. Build products are not tracked in git.
 
 Privileges: the tracer needs `cap_bpf` and `cap_perfmon`, not `cap_sys_admin`
 (5.8 and later semantics). fatrace needs `cap_sys_admin` for `fanotify_init`
