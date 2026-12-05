@@ -95,12 +95,7 @@ def cmd_watch(args: argparse.Namespace) -> None:
             debug_log=debug_log,
         )
         collector.run()
-
-        if collector.move_plans:
-            cfg = load_config()
-            summary = execute_move_plan(collector.move_plans, pool, prefix=cfg.get("prefix", "_dimergio_"), verify=args.verify)
-            _, moved = _print_results(summary, pool)
-            _note_free_originals(pool, moved)
+        _execute_moves(collector, pool, verify=args.verify)
     else:
         collector = Collector(
             pool=pool,
@@ -116,18 +111,24 @@ def cmd_watch(args: argparse.Namespace) -> None:
             mmap_pids=args.mmap_pid,
         )
         accumulators = collector.run()
-
-        if collector.move_plans:
-            cfg = load_config()
-            summary = execute_move_plan(collector.move_plans, pool, prefix=cfg.get("prefix", "_dimergio_"), verify=args.verify)
-            _, moved = _print_results(summary, pool)
-            _note_free_originals(pool, moved)
+        _execute_moves(collector, pool, verify=args.verify)
 
         if accumulators:
             from .stats import load_stats, merge_stats, save_stats
             existing = load_stats(pool)
             merged = merge_stats(existing, accumulators, pool)
             save_stats(pool, merged)
+
+
+def _execute_moves(collector, pool, *, verify: bool) -> None:
+    if not collector.move_plans:
+        return
+    summary = execute_move_plan(
+        collector.move_plans, pool,
+        prefix=load_config().get("prefix", "_dimergio_"), verify=verify,
+    )
+    _, moved = _print_results(summary, pool)
+    _note_free_originals(pool, moved)
 
 
 def _branch_path(pool, value: str) -> Path | None:
@@ -425,8 +426,9 @@ def build_parser() -> argparse.ArgumentParser:
     cp = sub.add_parser("cleanup", help="Verify old migrations and clean up originals")
     cp.add_argument("--pool", default=default_pool, help=pool_help)
     cp.add_argument("-a", "--all", action="store_true", help="Clean all eligible migrations without prompting")
+    cleanup_default = load_config().get("cleanup_days", 14)
     cp.add_argument("-d", "--days", nargs="?", type=int, const=0, default=None,
-                    help="Only consider migrations older than N days (default: 7; with -d but no number: 0)")
+                    help=f"Only consider migrations older than N days (default: {cleanup_default}; with -d but no number: 0)")
 
     up = sub.add_parser("undo", help="Undo migrations")
     up.add_argument("--pool", default=default_pool, help=pool_help)

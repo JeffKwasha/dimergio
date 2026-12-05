@@ -917,6 +917,15 @@ Cleanup marks an entry verified only after its renamed original was
 actually unlinked; an already-missing original is reported and the entry
 stays pending.
 
+### 9.5 Stats identity
+
+`<POOL>.yaml` keys are pool-relative paths. On load, each file's branch
+is resolved through `PoolPaths.branch` — never assumed to be branch 0 —
+and a file no branch holds is skipped with a warning, since it cannot be
+moved anyway. Merging never falls back to basenames: an accumulator
+outside the pool is skipped with a warning. Saves are atomic
+(write `.tmp`, then rename), like the state file.
+
 ## 10. CLI Reference (cli.py)
 
 ```
