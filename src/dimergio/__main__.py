@@ -4,7 +4,7 @@ import logging
 import sys
 
 from . import __version__
-from .cli import build_parser, cmd_cleanup, cmd_status, cmd_undo, cmd_watch
+from .cli import build_parser, cmd_cleanup, cmd_setup, cmd_status, cmd_undo, cmd_watch
 
 
 def main() -> None:
@@ -28,6 +28,8 @@ def main() -> None:
             cmd_cleanup(args)
         case "undo":
             cmd_undo(args)
+        case "setup":
+            cmd_setup(args)
         case _:
             parser.print_help()
             sys.exit(1)

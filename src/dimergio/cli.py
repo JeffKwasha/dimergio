@@ -19,6 +19,7 @@ from .pool import (
     volume_mounts,
 )
 from .state import StateManager
+from .setup import run_setup
 
 logger = logging.getLogger(__name__)
 
@@ -402,6 +403,10 @@ def _note_free_originals(pool, moved_paths: list[str]) -> None:
     print(f"To verify & free them, run 'dimergio cleanup --pool {ctx.mount} -d'; 'dimergio undo' reverts.")
 
 
+def cmd_setup(args: argparse.Namespace) -> None:
+    sys.exit(run_setup(rebuild=args.rebuild))
+
+
 def build_parser() -> argparse.ArgumentParser:
     from . import __version__
 
@@ -457,6 +462,10 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--pool", default=default_pool, help=pool_help)
     up.add_argument("--all", action="store_true", help="Undo all migrations")
 
+    su = sub.add_parser("setup", help="Install the helper binaries and grant their capabilities")
+    su.add_argument("--rebuild", action="store_true",
+                    help="Rebuild dimergio-mmap even when it is already installed")
+
     parser.set_defaults(
         sudo=False,
         pool=default_pool,
@@ -471,5 +480,6 @@ def build_parser() -> argparse.ArgumentParser:
         offline=False,
         from_log=None,
         mmap_pid=[],
+        rebuild=False,
     )
     return parser

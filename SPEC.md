@@ -41,6 +41,7 @@ benchmarking is performed. No assumptions are made about hardware latency.
          │                    process tracking, branch marking, file selection
          ├── tui_keys.py      Key bindings, terminfo lookup, escape-sequence normalization
          ├── mmap.py          MmapWatcher: eBPF tracer plumbing for page-fault reads
+         ├── setup.py         Helper install: fatrace copy, tracer build, one setcap call
          ├── model.py         Data classes (Pool, Branch, ReadEvent, FileAccumulator,
          │                    PidStat, Candidate, MovePlan, MoveEntry) and byte formatting
          ├── mover.py         Copy, verify, rename, execute_move_plan()
@@ -808,7 +809,17 @@ Commands:
   status     Show migration state
   cleanup    Verify old migrations and clean up originals
   undo       Undo migrations
+  setup      Install the helper binaries and grant their capabilities
 ```
+
+`dimergio setup` is the helper lifecycle command. It copies
+`/usr/sbin/fatrace` into the package's `bin/` (preserving its date so the
+staleness check passes), builds `dimergio-mmap` from the package's `bpf/`
+sources when they are present (`--rebuild` forces it), and applies both
+capability sets in one `sudo -n` call. When sudo is not cached it prints the
+single `sudo sh -c '...'` line instead of prompting. It is idempotent and
+writes only inside the package's `bin/`, so a non-editable tool uninstall
+removes the helpers with the package.
 
 ### 10.1 `dimergio watch`
 

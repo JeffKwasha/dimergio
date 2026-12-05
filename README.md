@@ -55,6 +55,19 @@ leave them alone; delete `src/dimergio/bin/` yourself if you want them gone.
 A venv-level uninstall (`uv pip uninstall`, `pip uninstall`) removes only the
 package's recorded files and likewise leaves `dimergio/bin/` behind.
 
+After installing, one command prepares the privileged helpers:
+
+```bash
+dimergio setup
+```
+
+It copies the fatrace binary into the package's `bin/`, builds `dimergio-mmap`
+from the packaged `bpf/` sources when they are present (`--rebuild` forces it),
+and applies both capability sets with a single `sudo -n` call. If sudo is not
+already cached it prints the one `sudo sh -c '...'` line to run instead; it
+never prompts. Re-running it is safe, and everything it writes stays inside
+the package's `bin/`.
+
 The optional mmap tracer is built from source. Skip it if you only need
 fatrace reads; dimergio runs without it. The wheel ships the tracer's `bpf/`
 sources but no binary, so build it from the package that is actually
