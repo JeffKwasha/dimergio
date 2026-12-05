@@ -203,18 +203,23 @@ promising speed it cannot prove.
 ### 4.4 Branch labels
 
 Labels are display-only — never identity (Section 9 persists branch
-paths). `Pool.labels()` computes them once, in branch order, from the
-last path component with common suffixes stripped (`_games`, `_nvme`,
-`_ssd`, `_r1`, `_r2`):
+paths). `Pool.labels()` computes them once, in branch order, from each
+branch's path **relative to the branches' common prefix** (the parent
+of the common prefix when a branch equals it, so a single branch labels
+by basename), with common suffixes stripped from the final component
+(`_games`, `_nvme`, `_ssd`, `_r1`, `_r2`). Common-prefix labels keep
+provenance: a branch nested under another directory reads as
+`n128/ai`, not a bare `ai`:
 
 | Branch path | Label |
 |---|---|
 | `/mnt/@/ssd_games` | `ssd` |
 | `/mnt/@/r1_games` | `r1` |
 | `/mnt/@/r1_ai` | `r1_ai` |
+| `/mnt/@/n128/ai` | `n128/ai` |
 
-When two branches produce the same base label, later ones get a `#2`,
-`#3`, … suffix in branch order (e.g. `games`, `games#2`, `games#3`).
+When two branches still produce the same label (identical relative
+paths), later ones get a `#2`, `#3`, … suffix in branch order.
 
 ### 4.5 Volume path remapping
 
@@ -546,8 +551,8 @@ Shows live-updating file table, process stats, and tier summary:
 │ 4 2,100   8.200    ssd   ──→  nvme   Data/sounds/music.pak                                              │
 │ 5 1,800   7.100    r1    ──→  ssd    Data/shaders/compiled.glsl                                          │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ Tier: reads  nvme    0 (0%)  ssd 2,400 (50%)  r1 2,412 (50%)                                              │
-│       iowait  nvme 0.0s(0%)  ssd  7.2s(28%)  r1 18.1s(72%)                                              │
+│ Tier reads:  nvme     0 (  0%)  ssd   2.4K ( 50%)  r1   2.4K ( 50%)                                     │
+│      iowait:  nvme   0.0s (  0%)  ssd   7.2s ( 28%)  r1  18.1s ( 72%)                                     │
 │ est. iowait saved 25.3s   est. move time 2.1s   space required  nvme 2.1GB  ssd 566MB                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
@@ -577,8 +582,8 @@ Color-coded by speed class: blue=HDD, teal=SSD, green=NVMe.
 │ 4  ssd   ──→  nvme   Data/sounds/music.pak                                       128MB                │
 │ 5  r1    ──→  ssd    Data/shaders/compiled.glsl                                    64MB                │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ Tier: reads  nvme    0 (0%)  ssd 2,400 (50%)  r1 2,412 (50%)                                              │
-│       iowait  nvme 0.0s(0%)  ssd  7.2s(28%)  r1 18.1s(72%)                                              │
+│ Tier reads:  nvme     0 (  0%)  ssd   2.4K ( 50%)  r1   2.4K ( 50%)                                     │
+│      iowait:  nvme   0.0s (  0%)  ssd   7.2s ( 28%)  r1  18.1s ( 72%)                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 

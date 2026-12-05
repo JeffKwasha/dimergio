@@ -217,7 +217,7 @@ def _branch(path, mode="RW"):
     return Branch(path=Path(path), device="", rotational=True, mode=mode)
 
 
-def test_pool_labels_strip_suffixes_and_disambiguate():
+def test_pool_labels_relative_to_common_prefix():
     from dimergio.model import Pool
 
     pool = Pool(mount=Path("/pool"), name="T", branches=[
@@ -228,7 +228,28 @@ def test_pool_labels_strip_suffixes_and_disambiguate():
         _branch("/mnt/@/r1_ai"),
     ])
 
-    assert pool.labels() == ["r1", "ssd", "games", "games#2", "r1_ai"]
+    assert pool.labels() == ["r1", "ssd", "n128/games", "n2/games", "r1_ai"]
+
+
+def test_pool_labels_nested_branch_keeps_provenance():
+    from dimergio.model import Pool
+
+    pool = Pool(mount=Path("/mnt/ai"), name="AIM", branches=[
+        _branch("/mnt/@/r1_ai"),
+        _branch("/mnt/@/ssd_ai"),
+        _branch("/mnt/@/n128/ai"),
+        _branch("/mnt/@/n2tb_ai"),
+    ])
+
+    assert pool.labels() == ["r1_ai", "ssd_ai", "n128/ai", "n2tb_ai"]
+
+
+def test_pool_labels_single_branch_uses_basename():
+    from dimergio.model import Pool
+
+    pool = Pool(mount=Path("/pool"), name="T", branches=[_branch("/mnt/@/ssd_games")])
+
+    assert pool.labels() == ["ssd"]
 
 
 def test_next_eligible_target_skips_ro_and_clears_at_source():

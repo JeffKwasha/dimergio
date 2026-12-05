@@ -20,6 +20,7 @@ from .model import (
     ReadEvent,
     effective_size_bytes,
     fmt_bytes,
+    fmt_si,
     speed_color,
 )
 from .mmap import proc_comm
@@ -661,6 +662,9 @@ class Collector:
         branches = self.pool.branches
         branch_labels = self.pool.labels()
 
+        def _fmt_secs(v: float) -> str:
+            return f"{v:.1f}" if v < 1000 else fmt_si(v)
+
         def _fmt_duration(secs: float) -> str:
             m, s = divmod(int(secs), 60)
             h, m = divmod(m, 60)
@@ -911,11 +915,11 @@ class Collector:
             total_r = sum(tier_reads) or 1
             total_io = sum(tier_iowait) or 1.0
             reads_parts = [
-                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {tier_reads[i]:,} ({tier_reads[i] / total_r * 100:.0f}%)[/{speed_color(b.speed_class)}]"
+                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {fmt_si(tier_reads[i]):>5} ({tier_reads[i] / total_r * 100:>3.0f}%)[/{speed_color(b.speed_class)}]"
                 for i, b in enumerate(branches)
             ]
             iowait_parts = [
-                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {tier_iowait[i]:.1f}s ({tier_iowait[i] / total_io * 100:.0f}%)[/{speed_color(b.speed_class)}]"
+                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {_fmt_secs(tier_iowait[i]):>5}s ({tier_iowait[i] / total_io * 100:>3.0f}%)[/{speed_color(b.speed_class)}]"
                 for i, b in enumerate(branches)
             ]
             tier_stats = Text.from_markup(

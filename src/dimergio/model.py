@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +26,16 @@ def fmt_bytes(b: int) -> str:
     if b >= 1 << 10:
         return f"{b / (1<<10):.0f}KB"
     return f"{b}B"
+
+
+def fmt_si(value: float) -> str:
+    """Compact SI count for aligned display: 999 -> '999', 2400 -> '2.4K'."""
+    v = float(value)
+    for unit in ("", "K", "M", "B", "T"):
+        if abs(v) < 1000 or unit == "T":
+            return f"{v:.0f}" if not unit else f"{v:.1f}{unit}"
+        v /= 1000
+    return f"{v:.1f}T"  # unreachable; the loop always returns at T
 
 
 SPEED_WEIGHTS = {"nvme": 10, "ssd": 4, "hdd": 1}
@@ -55,13 +66,14 @@ class Branch:
     speed_weight: int = 1
 
 
-def _base_label(path: Path) -> str:
-    name = path.name
+def _relative_label(rel: Path) -> str:
+    name = rel.name
     for suffix in ("_games", "_nvme", "_ssd", "_r1", "_r2"):
         if name.endswith(suffix):
             name = name[:-len(suffix)]
             break
-    return name if name else path.name
+    stripped = name if name else rel.name
+    return stripped if rel.parent == Path(".") else f"{rel.parent}/{stripped}"
 
 
 @dataclass(slots=True)
@@ -71,14 +83,33 @@ class Pool:
     branches: list[Branch] = field(default_factory=list)
 
     def labels(self) -> list[str]:
-        """Unique display labels in branch order; never identity."""
+        """Unique display labels in branch order; never identity.
+
+        Derived from each branch path relative to the branches' common
+        prefix (its parent when a branch equals the prefix), so a branch
+        nested under a shared directory keeps its provenance:
+        ``/mnt/@/n128/ai`` labels as ``n128/ai``, not ``ai``.
+        """
+        if not self.branches:
+            return []
+        paths = [b.path for b in self.branches]
+        try:
+            common = Path(os.path.commonpath(paths))
+        except ValueError:
+            common = paths[0].parent
+        base = common.parent if any(p == common for p in paths) else common
+
         seen: dict[str, int] = {}
         labels: list[str] = []
-        for branch in self.branches:
-            base = _base_label(branch.path)
-            count = seen.get(base, 0) + 1
-            seen[base] = count
-            labels.append(base if count == 1 else f"{base}#{count}")
+        for path in paths:
+            try:
+                rel = path.relative_to(base)
+            except ValueError:
+                rel = Path(path.name)
+            label = _relative_label(rel)
+            count = seen.get(label, 0) + 1
+            seen[label] = count
+            labels.append(label if count == 1 else f"{label}#{count}")
         return labels
 
 
