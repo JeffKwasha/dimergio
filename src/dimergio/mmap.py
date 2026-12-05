@@ -54,6 +54,7 @@ class MmapWatcher:
     """
 
     MAPS_TTL_S = 2.0
+    STARTUP_TIMEOUT_S = 2.0
 
     def __init__(
         self,
@@ -79,6 +80,8 @@ class MmapWatcher:
         self._on_failure = on_failure
         self._stderr_tail: collections.deque[str] = collections.deque(maxlen=5)
         self._interval_ms = interval_ms
+        self._startup = threading.Event()
+        self._startup_ok = False
 
     def _find_binary(self) -> str | None:
         """Locate the tracer, but never let an environment variable pick a
@@ -210,6 +213,9 @@ class MmapWatcher:
 
     def _start_tracer(self) -> bool:
         assert self._binary is not None
+        self._startup.clear()
+        self._startup_ok = False
+        self.last_error = None
         cmd = [self._binary, "--interval-ms", str(self._interval_ms),
                "--owner-pid", str(os.getpid())]
         if self._use_sudo and os.geteuid() != 0:
@@ -249,6 +255,14 @@ class MmapWatcher:
         self._thread.start()
         for pid in self._watching:
             self._send(f"+{pid}\n")
+        if not self._startup.wait(self.STARTUP_TIMEOUT_S):
+            if self.last_error is None:
+                self.last_error = "mmap tracer did not attach"
+            self._stop_tracer()
+            return False
+        if not self._startup_ok:
+            self._stop_tracer()
+            return False
         return True
 
     def _drain_stderr(self, proc) -> None:
@@ -265,13 +279,35 @@ class MmapWatcher:
                 self._stderr_tail.append(line)
                 if "attached" in line:
                     logger.info("mmap tracer: %s", line)
+                    self._startup_ok = True
+                    self._startup.set()
                 elif "failed to enable pid" in line:
                     self.last_error = line
                     logger.warning("%s", line)
                     if self._on_failure is not None:
                         self._on_failure(line)
+                elif any(
+                    marker in line
+                    for marker in ("failed to load BPF", "failed to attach kprobe",
+                                   "failed to open BPF")
+                ):
+                    self.last_error = line
+                    logger.warning("mmap tracing failed: %s", line)
+                    self._startup_ok = False
+                    self._startup.set()
+                    if self._on_failure is not None:
+                        self._on_failure(line)
         except (OSError, ValueError):
             pass
+        if not self._startup.is_set():
+            if self.last_error is None:
+                self.last_error = (
+                    self._stderr_tail[-1]
+                    if self._stderr_tail
+                    else "mmap tracer exited before attaching"
+                )
+            self._startup_ok = False
+            self._startup.set()
 
     def _stop_tracer(self) -> None:
         proc, thread = self._proc, self._thread

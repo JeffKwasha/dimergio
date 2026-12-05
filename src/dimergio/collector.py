@@ -560,10 +560,17 @@ class Collector:
             raise
 
         for pid in self.mmap_pids:
-            if not self._mmap_watcher.enable(pid, self._on_mmap):
-                reason = self._mmap_watcher.last_error or "unknown reason"
-                logger.warning("mmap tracing for pid %d could not start: %s", pid, reason)
-                self._mmap_notice = f"mmap pid {pid}: {reason}"
+            if self._mmap_watcher.enable(pid, self._on_mmap):
+                continue
+            reason = self._mmap_watcher.last_error or "unknown reason"
+            print(
+                f"mmap tracing for pid {pid} could not start: {reason}",
+                file=sys.stderr,
+            )
+            print("Fix the helper permissions with: dimergio setup", file=sys.stderr)
+            self.stop_fatrace()
+            sampler.stop()
+            sys.exit(1)
 
         use_interactive = (
             not self.pid

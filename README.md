@@ -195,7 +195,10 @@ same per-file iowait/read ranking as fatrace reads. `Tab` or `End` returns
 focus to the file list. You can start a PID under watch directly with
 `--mmap-pid N` (repeatable).
 Without the tracer, mmap detection degrades to a no-op: `m` still lists
-candidates and `Enter` reports why it cannot watch them.
+candidates and `Enter` reports why it cannot watch them. When `--mmap-pid`
+is given, the tracer must attach before the TUI starts: a load or attach
+failure, usually a missing `setcap`, prints the tracer's reason and the
+`dimergio setup` hint, then exits.
 
 Faults are matched to files by the start address of the mapping they happened
 in, looked up in `/proc/<pid>/maps`. That indirection is what makes the pool

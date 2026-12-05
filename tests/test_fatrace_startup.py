@@ -118,3 +118,20 @@ def test_killed_child_reports_missing_error_output(tmp_path, monkeypatch, capsys
     err = capsys.readouterr().err
     assert "exit code -9" in err
     assert "no error output" in err
+
+
+def test_requested_mmap_pid_failure_exits_before_the_tui(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("dimergio.collector.io_domains", lambda *a, **k: ({}, {}))
+    monkeypatch.setattr("dimergio.collector.IOWaitSampler", lambda *a, **k: mock.Mock())
+    c = _collector(tmp_path, mmap_pids=[101])
+    monkeypatch.setattr(c, "start_fatrace", lambda sampler: None)
+    monkeypatch.setattr(c._mmap_watcher, "enable", lambda pid, cb: False)
+    c._mmap_watcher.last_error = "Operation not permitted"
+
+    with pytest.raises(SystemExit) as exc:
+        c.run()
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "mmap tracing for pid 101 could not start" in err
+    assert "dimergio setup" in err

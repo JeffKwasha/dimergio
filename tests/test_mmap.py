@@ -139,6 +139,7 @@ def _blocking_proc() -> tuple[mock.MagicMock, threading.Event]:
     fake_proc = mock.MagicMock()
     fake_proc.stdout = lines()
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     fake_proc.terminate.side_effect = stop.set
     return fake_proc, stop
 
@@ -153,6 +154,7 @@ def test_enable_streams_events():
     fake_proc = mock.MagicMock()
     fake_proc.stdout = io.BytesIO(b"101 42 3\n102 43 7\ngarbage line\n100 44 2\n")
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     with mock.patch("dimergio.mmap.subprocess.Popen", return_value=fake_proc):
         assert w.enable(101, on_event)
     assert w._thread is not None
@@ -214,6 +216,7 @@ def test_tracer_detaches_from_controlling_terminal(monkeypatch):
     fake_proc = mock.MagicMock()
     fake_proc.stdout = io.BytesIO(b"")
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     with mock.patch("dimergio.mmap.subprocess.Popen", return_value=fake_proc) as popen:
         assert w.enable(101, lambda *a: None)
     kwargs = popen.call_args.kwargs
@@ -240,6 +243,7 @@ def test_tracer_sudo_runs_passwordless_and_detached(monkeypatch):
     fake_proc = mock.MagicMock()
     fake_proc.stdout = io.BytesIO(b"")
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     popen = mock.MagicMock(return_value=fake_proc)
     monkeypatch.setattr(mm.subprocess, "Popen", popen)
     w = MmapWatcher(path_ok=lambda p: True, binary="/fake", use_sudo=True)
@@ -300,12 +304,11 @@ def test_send_writes_bytes_to_the_tracer():
 
 def test_watcher_runs_the_tracer_and_reports_faults(tmp_path):
     """End to end over a real child process: start, command, events, stop."""
-    import time
-
     tracer = tmp_path / "fake-tracer"
     tracer.write_text(
         "#!/usr/bin/env python3\n"
         "import sys\n"
+        "print('mmap_tracer: attached handle_mm_fault (test)', file=sys.stderr, flush=True)\n"
         "for line in sys.stdin:\n"
         "    if line.startswith('+'):\n"
         "        pid = line[1:].strip()\n"
@@ -349,11 +352,7 @@ def test_tracer_death_is_reported_with_its_reason(tmp_path, caplog):
         on_failure=failures.append,
     )
     try:
-        assert w.enable(101, lambda *a: None)
-        for _ in range(200):
-            if failures:
-                break
-            time.sleep(0.01)
+        assert w.enable(101, lambda *a: None) is False
     finally:
         w.stop()
 
@@ -372,6 +371,7 @@ def test_requested_stop_is_not_a_failure(tmp_path):
         tmp_path,
         "healthy-tracer",
         "import sys\nimport time\n"
+        "print('mmap_tracer: attached handle_mm_fault (test)', file=sys.stderr, flush=True)\n"
         "for line in sys.stdin:\n"
         "    pass\n",
     )

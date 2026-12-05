@@ -539,6 +539,13 @@ without calling `filemap_fault()`, so a deeper hook misses every re-read of an
 already cached file. The in-kernel filter keeps only watched PIDs, file-backed
 mappings (`vm_file` set) and non-write faults (`FAULT_FLAG_WRITE` clear).
 
+Startup follows the fatrace rule: with `--mmap-pid`, the tracer must print its
+`attached` line within a short grace window before the TUI starts. A load or
+attach failure, typically a missing capability, exits non-zero with the
+tracer's reason and the `dimergio setup` hint instead of opening a TUI whose
+mmap columns stay empty. Enabling a PID later from the TUI keeps the
+non-fatal notice.
+
 The tracer is built from the package's `bpf/` directory (C sources and
 Makefile, shipped as package data; no binary is packaged) and `make install`
 puts it in that package's `bin/` beside the fatrace copy — one
