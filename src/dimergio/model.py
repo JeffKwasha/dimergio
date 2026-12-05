@@ -43,7 +43,7 @@ def speed_class_for(device: str, rotational: bool) -> str:
     return "nvme" if device.startswith("nvme") else "ssd"
 
 
-@dataclass(slots=True, unsafe_hash=True)
+@dataclass(slots=True)
 class Branch:
     path: Path
     device: str           # kernel device name, e.g. "dm-3" or "nvme0n1p1"

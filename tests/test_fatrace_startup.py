@@ -6,7 +6,6 @@ captured error output when it does not.
 """
 
 import subprocess
-from pathlib import Path
 from unittest import mock
 
 import pytest

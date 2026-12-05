@@ -22,8 +22,6 @@ DEFAULTS = dict(
 
 def load() -> dict:
     if not CONFIG_FILE.exists():
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        save(DEFAULTS)
         return dict(DEFAULTS)
 
     try:

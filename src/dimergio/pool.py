@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from collections.abc import Container
 from pathlib import Path
 
 from .model import SPEED_WEIGHTS, Branch, Pool, speed_class_for
@@ -32,11 +33,7 @@ def read_mounts() -> list[Mount]:
 
 
 def _is_under(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+    return _rel(path, root) is not None
 
 
 def _rel(path: Path, root: Path) -> Path | None:
@@ -52,11 +49,6 @@ def _mount_source(path: Path, mounts: list[Mount]) -> str | None:
         if mountpoint.resolve() == resolved:
             return source
     return None
-
-
-def _resolve_device(branch_path: Path, mounts: list[Mount]) -> str | None:
-    source = _mount_source(branch_path, mounts)
-    return _device_name(source) if source else None
 
 
 def _device_name(device_path: str, dev_root: Path = Path("/dev")) -> str | None:
@@ -129,14 +121,14 @@ def io_domains(branches: list[Branch], mounts: list[Mount]) -> tuple[list[list[s
     return domains, branch_to_domain
 
 
-def volume_mounts(pool: Pool, mounts: list[Mount]) -> list[tuple[Path, Path, int]]:
+def volume_mounts(pool: Pool, mounts: list[Mount]) -> list[tuple[Path, Path]]:
     """Correlate each branch's subvolume with its parent btrfs volume mount.
 
     fatrace reports through the volume mount, the pool through the subvolume
-    mount; returns [(vol_root, subvol_rel, branch_idx)].
+    mount; returns [(vol_root, subvol_rel)].
     """
-    result: list[tuple[Path, Path, int]] = []
-    for idx, branch in enumerate(pool.branches):
+    result: list[tuple[Path, Path]] = []
+    for branch in pool.branches:
         branch_dev = None
         branch_subvol = ""
         for source, mountpoint, subvol in mounts:
@@ -151,12 +143,12 @@ def volume_mounts(pool: Pool, mounts: list[Mount]) -> list[tuple[Path, Path, int
                 vol_root = mountpoint
                 break
         if vol_root is not None:
-            result.append((vol_root, Path(branch_subvol), idx))
+            result.append((vol_root, Path(branch_subvol)))
     return result
 
 
-def remap_volume_path(path: Path, mounts: list[tuple[Path, Path, int]], pool_mount: Path) -> Path | None:
-    for vol_root, subvol_rel, _ in mounts:
+def remap_volume_path(path: Path, mounts: list[tuple[Path, Path]], pool_mount: Path) -> Path | None:
+    for vol_root, subvol_rel in mounts:
         rel = _rel(subvol_rel, Path("/"))
         if rel is None:
             continue
@@ -198,8 +190,8 @@ def resolve_tracked(
     pool: Pool,
     path: Path,
     data_path: Path,
-    mounts: list[tuple[Path, Path, int]] = (),
-    extra_targets: object = (),
+    mounts: list[tuple[Path, Path]] = (),
+    extra_targets: Container[Path] = (),
 ) -> Path | None:
     """Map an observed path to its tracked pool-space canonical path.
 
@@ -287,7 +279,8 @@ def discover_pools() -> list[Pool]:
         for bp in branch_paths:
             if not bp.exists():
                 continue
-            dev = _resolve_device(bp, mounts)
+            source = _mount_source(bp, mounts)
+            dev = _device_name(source) if source else None
             rotational = _rotational(dev) if dev else True
             speed_class = speed_class_for(dev or "", rotational)
 

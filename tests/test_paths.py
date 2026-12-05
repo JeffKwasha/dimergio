@@ -167,7 +167,7 @@ def _huggingface_blob(root: Path) -> Path:
 
 
 def test_remap_volume_path_uses_pool_mount(tmp_path):
-    mounts = [(tmp_path / "volroot", Path("/@/ai"), 0)]
+    mounts = [(tmp_path / "volroot", Path("/@/ai"))]
 
     vol = tmp_path / "volroot" / "@" / "ai" / "huggingface" / "hub" / "f.bin"
     assert remap_volume_path(vol, mounts, tmp_path / "pool") == (
@@ -179,7 +179,7 @@ def test_resolve_tracked_symlink_escape_outside_data(tmp_path):
     """A file outside data_path but linked from it is tracked (HF-blob style)."""
     _huggingface_blob(tmp_path)
     c = _subdir_collector(tmp_path)
-    c._volume_mounts = [(tmp_path / "volroot", Path("/@/ai"), 0)]
+    c._volume_mounts = [(tmp_path / "volroot", Path("/@/ai"))]
 
     vol = tmp_path / "volroot" / "@" / "ai" / "huggingface" / "hub" / "models--x--GGUF" / "blobs" / "176a6a3f"
     canonical = c._resolve_tracked_path(vol)
@@ -192,7 +192,7 @@ def test_resolve_tracked_unrelated_outside_data_dropped(tmp_path):
     """A volume-path read outside data_path and not linked from it is dropped."""
     (tmp_path / "r1" / "unrelated").mkdir(parents=True)
     c = _subdir_collector(tmp_path)
-    c._volume_mounts = [(tmp_path / "volroot", Path("/@/ai"), 0)]
+    c._volume_mounts = [(tmp_path / "volroot", Path("/@/ai"))]
 
     vol = tmp_path / "volroot" / "@" / "ai" / "unrelated" / "f.bin"
     assert c._resolve_tracked_path(vol) is None

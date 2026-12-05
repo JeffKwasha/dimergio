@@ -533,7 +533,7 @@ class Collector:
                 sampler = IOWaitSampler([], [], debug_log=self._debug_log)
                 self._sampler = sampler
                 sampler.start()
-                self._run_interactive(sampler=sampler, start_in_select=True)
+                self._run_interactive(sampler=sampler)
                 sampler.stop()
             nfiles = len(self._accumulators)
             nreads = sum(a.total_reads for a in self._accumulators.values())
@@ -582,7 +582,7 @@ class Collector:
             if use_interactive:
                 self._run_interactive(sampler=sampler)
             else:
-                self._run_passive(self._fatrace_proc, self._fatrace_thread, sampler)
+                self._run_passive()
         finally:
             self._stop_flag.set()
             self.stop_fatrace()
@@ -599,7 +599,7 @@ class Collector:
     def _pid_stats_total_reads(self) -> int:
         return sum(s.read_count for s in self._pid_stats.values())
 
-    def _run_passive(self, proc, read_thread, sampler) -> None:
+    def _run_passive(self) -> None:
         self._stop_flag.clear()
 
         while not self._stop_flag.is_set():
@@ -612,7 +612,7 @@ class Collector:
                     break
             self._stop_flag.wait(1.0)
 
-    def _run_interactive(self, *, sampler: IOWaitSampler, start_in_select: bool = False) -> None:
+    def _run_interactive(self, *, sampler: IOWaitSampler) -> None:
         from rich.box import SIMPLE as _SIMPLE_BOX
         from rich.console import Console, Group
         from rich.live import Live
@@ -739,13 +739,6 @@ class Collector:
                 total_time += sz / (tgt_w * 100_000_000)
                 space[tidx] = space.get(tidx, 0) + sz
             return total_saved, total_time, space
-
-        def _branch_legend() -> Text:
-            parts = []
-            for i, b in enumerate(branches):
-                c = speed_color(b.speed_class)
-                parts.append(f"[{c}]{i}:{b.short_label}({b.speed_weight}x)[/{c}]")
-            return Text.from_markup("  ".join(parts))
 
         def _visible_file_slice(sorted_f):
             max_vis = _visible_rows()
