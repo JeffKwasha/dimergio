@@ -564,10 +564,23 @@ Enable the hooks once per clone (already set in this checkout):
 git config core.hooksPath .githooks
 ```
 
-The pattern list lives only in `scripts/check-attribution.sh` — a ban has
-to name what it bans, so the running script is the one file exempt from
-the content rule (the exemption follows the script's own path, not a
-hardcoded entry, so it survives a rename). The tests build their fixtures
-from string fragments so no other file in the tree carries the patterns.
-A person named Claude passes on sight; the company and its product do
-not — whatever the interface ends up being called.
+The pattern list lives only in `scripts/check-attribution.sh`. A ban has
+to name what it bans, so the script, `LICENSE`, and `README.md` are the only
+files exempt from the content rule (the script's exemption follows its own
+path, not a hardcoded entry, so it survives a rename). The license and this
+page must name the excluded party; every other file is scanned. The tests
+build their fixtures from string fragments so no other file carries the
+patterns. A person named Claude passes on sight; the company and its product
+do not — whatever the interface ends up being called.
+
+## License
+
+BSD-3-Clause with an Anthropic exclusion. This is a source-available license,
+not an OSI-approved open source license: the rights do not extend to
+Anthropic, PBC, its subsidiaries or affiliates, or to anyone acting on their
+behalf, including employees, contractors, officers, directors, and
+shareholders. See [LICENSE](LICENSE).
+
+Nothing authored by, generated with, or paid for by Anthropic may enter this
+repository. Contributions must be your own work, produced without those
+tools.

@@ -1,8 +1,10 @@
 #!/bin/sh
 # Attribution gate: the single source of the blocked patterns. Every layer
-# (commit hooks, push hook, CI) runs this program; it is the one file exempt
-# from its own content rule, and the exemption follows the running script's
-# physical path, so it survives a rename and covers nothing else.
+# (commit hooks, push hook, CI) runs this program. The script, LICENSE and
+# README.md are exempt from the content rule because the license must name the
+# party it excludes and the README states that policy. The script's exemption
+# follows its running physical path, so it survives a rename. Nothing else is
+# exempt.
 set -eu
 
 # Lowercase. The company name is rename-proof — domains, emails, URLs, and
@@ -58,15 +60,19 @@ PATTERNS
     set +e
     if [ -n "$tree" ]; then
         if [ -n "$self_rel" ]; then
-            matches=$(git grep -iIl -F "$@" "$tree" -- . ":(exclude)$self_rel")
+            matches=$(git grep -iIl -F "$@" "$tree" -- . \
+                ':(exclude)LICENSE' ':(exclude)README.md' ":(exclude)$self_rel")
         else
-            matches=$(git grep -iIl -F "$@" "$tree" -- .)
+            matches=$(git grep -iIl -F "$@" "$tree" -- . \
+                ':(exclude)LICENSE' ':(exclude)README.md')
         fi
     else
         if [ -n "$self_rel" ]; then
-            matches=$(git grep -iIl --cached -F "$@" -- . ":(exclude)$self_rel")
+            matches=$(git grep -iIl --cached -F "$@" -- . \
+                ':(exclude)LICENSE' ':(exclude)README.md' ":(exclude)$self_rel")
         else
-            matches=$(git grep -iIl --cached -F "$@" -- .)
+            matches=$(git grep -iIl --cached -F "$@" -- . \
+                ':(exclude)LICENSE' ':(exclude)README.md')
         fi
     fi
     rc=$?

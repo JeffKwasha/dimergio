@@ -300,3 +300,25 @@ def test_ci_workflow_runs_the_same_program():
     # PR prose goes through the credit check; ref names through plain text.
     assert 'check-attribution.sh credits "PR"' in text
     assert 'text "ref name"' in text
+
+
+def test_policy_files_may_name_the_excluded_party(repo: Path):
+    (repo / "LICENSE").write_text(f"The license excludes {DOMAIN}.\n")
+    (repo / "README.md").write_text(f"The license excludes {DOMAIN}.\n")
+    _git(repo, "add", ".")
+    _commit(repo, "state the exclusion")
+
+    assert _gate(repo, "commit", "HEAD").returncode == 0
+    assert _gate(repo, "tree").returncode == 0
+
+
+def test_only_the_policy_files_are_exempt(repo: Path):
+    (repo / "docs").mkdir()
+    (repo / "docs" / "policy.md").write_text(f"The license excludes {DOMAIN}.\n")
+    _git(repo, "add", ".")
+    _commit(repo, "state it elsewhere")
+
+    result = _gate(repo, "commit", "HEAD")
+
+    assert result.returncode != 0
+    assert "docs/policy.md" in result.stderr
