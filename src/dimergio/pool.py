@@ -539,7 +539,8 @@ class PoolContext:
         return self._state
 
     def branch_path(self, label: str) -> Path | None:
+        # v1 state entries store branch basenames; v2 stores paths (step 8).
         for b in self.pool.branches:
-            if b.label == label:
+            if b.path.name == label or str(b.path) == label:
                 return b.path
         return None

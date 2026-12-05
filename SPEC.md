@@ -191,18 +191,21 @@ Weights are fixed defaults (`SPEED_WEIGHTS` in `model.py`). A branch whose
 device cannot be resolved stays `hdd`, which under-claims rather than
 promising speed it cannot prove.
 
-### 4.4 Branch short labels
+### 4.4 Branch labels
 
-Short labels for display are derived from the last path component of each branch,
-with common suffixes stripped (`_games`, `_nvme`, `_ssd`, `_r1`, etc.):
+Labels are display-only — never identity (Section 9 persists branch
+paths). `Pool.labels()` computes them once, in branch order, from the
+last path component with common suffixes stripped (`_games`, `_nvme`,
+`_ssd`, `_r1`, `_r2`):
 
-| Branch path | Short label |
+| Branch path | Label |
 |---|---|
 | `/mnt/@/ssd_games` | `ssd` |
 | `/mnt/@/r1_games` | `r1` |
-| `/mnt/@/nvme0` | `nvme` |
+| `/mnt/@/r1_ai` | `r1_ai` |
 
-Duplicate labels are disambiguated with an index suffix (e.g. `r1`, `r2`).
+When two branches produce the same base label, later ones get a `#2`,
+`#3`, … suffix in branch order (e.g. `games`, `games#2`, `games#3`).
 
 ### 4.5 Volume path remapping
 
@@ -693,9 +696,12 @@ only copied (non-rename) bytes:
 ```
 For each MovePlan:
   1. Reject a plan whose `branch_idx` or `target_branch_idx` no longer resolves
-  2. Source = pool.branches[branch_idx], target = pool.branches[target_branch_idx]
-  3. Resolve the real source file and its canonical pool-space relative path
-  4. COPY + VERIFY + RENAME + RECORD (bytes = file size)
+  2. Reject a plan whose target branch mode is `RO`. `NC` targets are
+     eligible: the copy writes directly to the branch path, and managing
+     `NC` branches manually is dimergio's purpose (Section 4.1).
+  3. Source = pool.branches[branch_idx], target = pool.branches[target_branch_idx]
+  4. Resolve the real source file and its canonical pool-space relative path
+  5. COPY + VERIFY + RENAME + RECORD (bytes = file size)
 ```
 
 Every move copies. There is no rename-only fast path: a plan whose real file is

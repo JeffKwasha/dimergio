@@ -324,7 +324,7 @@ def _undo_one(ctx: PoolContext, entry, state: StateManager) -> None:
 
 def _branch_speed_class(pool, label: str) -> str:
     for b in pool.branches:
-        if b.label == label:
+        if b.path.name == label or str(b.path) == label:
             return b.speed_class
     return "hdd"
 

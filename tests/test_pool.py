@@ -205,3 +205,78 @@ def test_parse_cmdline_mountpoint_option(tmp_path):
     ])
 
     assert parsed == (mount, mount.name, str(a))
+
+
+def _branch(path, mode="RW"):
+    return Branch(path=Path(path), device="", rotational=True, mode=mode)
+
+
+def test_pool_labels_strip_suffixes_and_disambiguate():
+    from dimergio.model import Pool
+
+    pool = Pool(mount=Path("/pool"), name="T", branches=[
+        _branch("/mnt/@/r1_games"),
+        _branch("/mnt/@/ssd_games"),
+        _branch("/mnt/@/n128/games"),
+        _branch("/mnt/@/n2/games"),
+        _branch("/mnt/@/r1_ai"),
+    ])
+
+    assert pool.labels() == ["r1", "ssd", "games", "games#2", "r1_ai"]
+
+
+def test_next_eligible_target_skips_ro_and_clears_at_source():
+    from dimergio.collector import _next_eligible_target
+
+    branches = [_branch("/a"), _branch("/b", "RO"), _branch("/c", "NC"), _branch("/d")]
+
+    assert _next_eligible_target(branches, source_idx=0, current_idx=None) == 2
+    assert _next_eligible_target(branches, source_idx=0, current_idx=2) == 3
+    assert _next_eligible_target(branches, source_idx=0, current_idx=3) is None
+    assert _next_eligible_target(branches, source_idx=1, current_idx=None) == 2
+    assert _next_eligible_target([_branch("/a"), _branch("/b", "RO")], 0, None) is None
+
+
+def _move_pool(tmp_path, target_mode):
+    a, b = _dirs(tmp_path, "a", "b")
+    (tmp_path / "pool").mkdir(exist_ok=True)
+    from dimergio.model import Pool
+
+    pool = Pool(mount=tmp_path / "pool", name="TEST", branches=[
+        _branch(a),
+        _branch(b, target_mode),
+    ])
+    (a / "data.bin").write_bytes(b"x" * 8)
+    return pool
+
+
+def _plan(pool):
+    from dimergio.model import FileAccumulator, MovePlan
+
+    acc = FileAccumulator(path=pool.mount / "data.bin", branch_idx=0, total_reads=1)
+    return MovePlan(file=acc, target_branch_idx=1)
+
+
+def test_mover_refuses_ro_target(tmp_path):
+    from dimergio.mover import execute_move_plan
+
+    pool = _move_pool(tmp_path, "RO")
+
+    succeeded, failed, failed_list, operations, _ = execute_move_plan(
+        [_plan(pool)], pool, dry_run=True)
+
+    assert succeeded == 0
+    assert failed == 1
+    assert failed_list == ["data.bin"]
+    assert operations[0]["ok"] is False
+
+
+def test_mover_allows_nc_target(tmp_path):
+    from dimergio.mover import execute_move_plan
+
+    pool = _move_pool(tmp_path, "NC")
+
+    succeeded, failed, *_ = execute_move_plan([_plan(pool)], pool, dry_run=True)
+
+    assert succeeded == 1
+    assert failed == 0

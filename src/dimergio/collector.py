@@ -250,6 +250,21 @@ def _print_copy_command(file, lead: str) -> None:
     )
 
 
+def _next_eligible_target(branches, source_idx: int, current_idx: int | None) -> int | None:
+    """Next move-target branch after ``current_idx``, skipping RO branches.
+
+    RW and NC branches are eligible manual targets; RO branches are
+    never offered. Returns None when cycling lands back on the source
+    branch (the mark clears).
+    """
+    eligible = [i for i, b in enumerate(branches) if b.mode != "RO"]
+    if not eligible:
+        return None
+    cur = source_idx if current_idx is None else current_idx
+    nxt = next((i for i in eligible if i > cur), eligible[0])
+    return None if nxt == source_idx else nxt
+
+
 class Collector:
 
     def __init__(
@@ -653,6 +668,7 @@ class Collector:
         flash_at: float | None = None
 
         branches = self.pool.branches
+        branch_labels = self.pool.labels()
 
         def _fmt_duration(secs: float) -> str:
             m, s = divmod(int(secs), 60)
@@ -812,7 +828,7 @@ class Collector:
 
             tiers_line = Text.from_markup(
                 "[bold]Tiers:[/bold]  " + "  ".join(
-                    f"[{speed_color(b.speed_class)}]{i}:{b.short_label}({b.speed_weight}x)[/{speed_color(b.speed_class)}]"
+                    f"[{speed_color(b.speed_class)}]{i}:{branch_labels[i]}({b.speed_weight}x)[/{speed_color(b.speed_class)}]"
                     for i, b in enumerate(branches)
                 )
                 + f"   [dim]M:nand:[/dim]{'ON' if nand_warn else 'OFF'}"
@@ -878,13 +894,13 @@ class Collector:
             else:
                 for rank, acc in enumerate(visible_files, file_scroll + 1):
                     br = branches[acc.branch_idx] if acc.branch_idx < len(branches) else branches[0]
-                    from_label = br.short_label + ("…" if _on_multiple_branches(acc) else "")
+                    from_label = branch_labels[acc.branch_idx] + ("…" if _on_multiple_branches(acc) else "")
                     from_c = speed_color(br.speed_class)
 
                     tidx = file_marks.get(acc.path)
                     if tidx is not None and tidx < len(branches):
                         tgt = branches[tidx]
-                        to_cell = f"[{speed_color(tgt.speed_class)}]{tgt.short_label}[/{speed_color(tgt.speed_class)}]"
+                        to_cell = f"[{speed_color(tgt.speed_class)}]{branch_labels[tidx]}[/{speed_color(tgt.speed_class)}]"
                     else:
                         to_cell = "[dim]-[/dim]"
 
@@ -910,11 +926,11 @@ class Collector:
             total_r = sum(tier_reads) or 1
             total_io = sum(tier_iowait) or 1.0
             reads_parts = [
-                f"[{speed_color(b.speed_class)}]{b.short_label} {tier_reads[i]:,} ({tier_reads[i] / total_r * 100:.0f}%)[/{speed_color(b.speed_class)}]"
+                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {tier_reads[i]:,} ({tier_reads[i] / total_r * 100:.0f}%)[/{speed_color(b.speed_class)}]"
                 for i, b in enumerate(branches)
             ]
             iowait_parts = [
-                f"[{speed_color(b.speed_class)}]{b.short_label} {tier_iowait[i]:.1f}s ({tier_iowait[i] / total_io * 100:.0f}%)[/{speed_color(b.speed_class)}]"
+                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {tier_iowait[i]:.1f}s ({tier_iowait[i] / total_io * 100:.0f}%)[/{speed_color(b.speed_class)}]"
                 for i, b in enumerate(branches)
             ]
             tier_stats = Text.from_markup(
@@ -924,7 +940,7 @@ class Collector:
 
             est_saved, est_time, space_req = _calc_select_stats()
             space_parts = [
-                f"[{speed_color(b.speed_class)}]{b.short_label} {fmt_bytes(space_req.get(i, 0))}[/{speed_color(b.speed_class)}]"
+                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {fmt_bytes(space_req.get(i, 0))}[/{speed_color(b.speed_class)}]"
                 for i, b in enumerate(branches)
             ]
             space_line = Text.from_markup(
@@ -969,8 +985,8 @@ class Collector:
                 tc = speed_color(tgt.speed_class)
                 table.add_row(
                     str(i),
-                    f"[{sc}]{src.short_label}[/{sc}]",
-                    f"[{tc}]{tgt.short_label}[/{tc}]",
+                    f"[{sc}]{branch_labels[acc.branch_idx]}[/{sc}]",
+                    f"[{tc}]{branch_labels[plan.target_branch_idx]}[/{tc}]",
                     _display_label(acc),
                     fmt_bytes(sz),
                 )
@@ -1162,8 +1178,8 @@ class Collector:
                 if file_selected < len(sorted_f):
                     acc = sorted_f[file_selected]
                     tidx = file_marks.get(acc.path)
-                    nxt = (acc.branch_idx + 1) % len(branches) if tidx is None else (tidx + 1) % len(branches)
-                    if nxt == acc.branch_idx:
+                    nxt = _next_eligible_target(branches, acc.branch_idx, tidx)
+                    if nxt is None:
                         file_marks.pop(acc.path, None)
                     else:
                         file_marks[acc.path] = nxt

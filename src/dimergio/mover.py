@@ -37,6 +37,7 @@ def execute_move_plan(
     dry_run: bool = False,
 ) -> tuple[int, int, list[str], list[dict], int]:
     state = PoolContext(pool).state
+    labels = pool.labels()
     total = len(plans)
     succeeded = 0
     failed: list[str] = []
@@ -58,6 +59,14 @@ def execute_move_plan(
             continue
         src_branch = pool.branches[plan.file.branch_idx]
         dst_branch = pool.branches[plan.target_branch_idx]
+        src_label = labels[plan.file.branch_idx]
+        dst_label = labels[plan.target_branch_idx]
+
+        if dst_branch.mode == "RO":
+            print(f"  {i}/{total} ✗ {label:<50s}  target branch {dst_branch.path} is read-only (RO)")
+            failed.append(str(rel))
+            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": 0, "ok": False})
+            continue
 
         # Resolve symlinks to the real file; live sessions track canonical paths.
         src_path, canonical_rel = _resolve_source(pool, src_branch, rel)
@@ -66,21 +75,21 @@ def execute_move_plan(
         if not src_path.exists():
             print(f"  {i}/{total} \u2717 {label:<50s}  source not found: {src_path} (stale or recorded via a symlink — re-run watch to re-track)")
             failed.append(str(rel))
-            operations.append({"pool_path": str(rel), "src": src_branch.label, "dst": dst_branch.label, "bytes": 0, "ok": False})
+            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": 0, "ok": False})
             continue
 
         if dry_run:
-            print(f"  {i}/{total} dry-run {label:<50s}  {src_branch.label} \u2192 {dst_branch.label}")
+            print(f"  {i}/{total} dry-run {label:<50s}  {src_label} \u2192 {dst_label}")
             succeeded += 1
             continue
 
         try:
-            entry = _copy_and_rename(src_path, dst_path, prefix, state, str(rel), src_branch.label, dst_branch.label, verify)
+            entry = _copy_and_rename(src_path, dst_path, prefix, state, str(rel), src_label, dst_label, verify)
 
             copied = entry.file_size
             total_bytes += copied
-            operations.append({"pool_path": str(rel), "src": src_branch.label, "dst": dst_branch.label, "bytes": copied, "ok": True})
-            print(f"  {i}/{total} \u2713 {label:<50s}  {src_branch.label} \u2192 {dst_branch.label}  {fmt_bytes(copied)}")
+            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": copied, "ok": True})
+            print(f"  {i}/{total} \u2713 {label:<50s}  {src_label} \u2192 {dst_label}  {fmt_bytes(copied)}")
             succeeded += 1
 
         except OSError as e:
@@ -88,7 +97,7 @@ def execute_move_plan(
                 dst_path.unlink(missing_ok=True)
             print(f"  {i}/{total} \u2717 {label:<50s}  {e}")
             failed.append(str(rel))
-            operations.append({"pool_path": str(rel), "src": src_branch.label, "dst": dst_branch.label, "bytes": 0, "ok": False})
+            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": 0, "ok": False})
 
     print()
     if succeeded:

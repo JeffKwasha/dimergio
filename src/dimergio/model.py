@@ -54,18 +54,14 @@ class Branch:
     speed_class: str = "hdd"
     speed_weight: int = 1
 
-    @property
-    def label(self) -> str:
-        return self.path.name
 
-    @property
-    def short_label(self) -> str:
-        name = self.path.name
-        for suffix in ("_games", "_nvme", "_ssd", "_r1", "_r2"):
-            if name.endswith(suffix):
-                name = name[:-len(suffix)]
-                break
-        return name if name else self.path.name
+def _base_label(path: Path) -> str:
+    name = path.name
+    for suffix in ("_games", "_nvme", "_ssd", "_r1", "_r2"):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    return name if name else path.name
 
 
 @dataclass(slots=True)
@@ -73,6 +69,17 @@ class Pool:
     mount: Path
     name: str
     branches: list[Branch] = field(default_factory=list)
+
+    def labels(self) -> list[str]:
+        """Unique display labels in branch order; never identity."""
+        seen: dict[str, int] = {}
+        labels: list[str] = []
+        for branch in self.branches:
+            base = _base_label(branch.path)
+            count = seen.get(base, 0) + 1
+            seen[base] = count
+            labels.append(base if count == 1 else f"{base}#{count}")
+        return labels
 
 
 @dataclass(slots=True)
