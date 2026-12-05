@@ -252,6 +252,28 @@ def test_pool_labels_single_branch_uses_basename():
     assert pool.labels() == ["ssd"]
 
 
+def test_tier_segment_columns_align():
+    import re
+
+    from dimergio.collector import _tier_segment
+
+    labels = ["r1_ai", "ssd_ai", "n128/ai", "n2tb_ai"]
+    width = max(len(label) for label in labels)
+    reads = [_tier_segment(label, width, "0", 6, 0.0, "blue") for label in labels]
+    iowait = [_tier_segment(label, width, "0.0s", 6, 0.0, "blue") for label in labels]
+
+    def plain(seg):
+        return re.sub(r"\[/?[a-z]+\]", "", seg)
+
+    # Values end in the same column for every branch, on both rows.
+    assert {plain(seg).index("0 (") for seg in reads} == {width + 1 + 5}
+    assert {plain(seg).index("s (") for seg in iowait} == {width + 1 + 5}
+    # Percentages start in the same column on both rows.
+    assert plain(reads[0]).index("(") == plain(iowait[0]).index("(")
+    assert len({len(plain(seg)) for seg in reads}) == 1
+    assert len({len(plain(seg)) for seg in iowait}) == 1
+
+
 def test_next_eligible_target_skips_ro_and_clears_at_source():
     from dimergio.collector import _next_eligible_target
 

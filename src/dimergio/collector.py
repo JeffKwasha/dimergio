@@ -248,6 +248,11 @@ def _print_copy_command(file, lead: str) -> None:
     )
 
 
+def _tier_segment(label: str, label_width: int, value: str, value_width: int, pct: float, color: str) -> str:
+    """One branch segment of a tier line, column-aligned by format widths."""
+    return f"[{color}]{label:<{label_width}} {value:>{value_width}} ({pct:>3.0f}%)[/{color}]"
+
+
 def _next_eligible_target(branches, source_idx: int, current_idx: int | None) -> int | None:
     """Next move-target branch after ``current_idx``, skipping RO branches.
 
@@ -914,12 +919,19 @@ class Collector:
                 tier_iowait[idx] += acc.iowait_debt
             total_r = sum(tier_reads) or 1
             total_io = sum(tier_iowait) or 1.0
+            label_width = max((len(label) for label in branch_labels), default=0)
             reads_parts = [
-                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {fmt_si(tier_reads[i]):>5} ({tier_reads[i] / total_r * 100:>3.0f}%)[/{speed_color(b.speed_class)}]"
+                _tier_segment(
+                    branch_labels[i], label_width, fmt_si(tier_reads[i]), 6,
+                    tier_reads[i] / total_r * 100, speed_color(b.speed_class),
+                )
                 for i, b in enumerate(branches)
             ]
             iowait_parts = [
-                f"[{speed_color(b.speed_class)}]{branch_labels[i]} {_fmt_secs(tier_iowait[i]):>5}s ({tier_iowait[i] / total_io * 100:>3.0f}%)[/{speed_color(b.speed_class)}]"
+                _tier_segment(
+                    branch_labels[i], label_width, _fmt_secs(tier_iowait[i]) + "s", 6,
+                    tier_iowait[i] / total_io * 100, speed_color(b.speed_class),
+                )
                 for i, b in enumerate(branches)
             ]
             tier_stats = Text.from_markup(
