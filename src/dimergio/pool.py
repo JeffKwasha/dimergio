@@ -486,7 +486,9 @@ def discover_pools(mounts: MountTable | None = None) -> list[Pool]:
     return list(pools.values())
 
 
-def find_pool(mount_point: str | Path) -> Pool | None:
+def find_pool(mount_point: str | Path | None) -> Pool | None:
+    if mount_point is None:
+        return None
     target = Path(mount_point).resolve()
     for pool in discover_pools():
         if pool.mount == target:
@@ -538,10 +540,15 @@ def find_pool_for_cwd() -> Pool | None:
 
 
 
-def require_pool(mount_point: str | Path) -> Pool:
-    """The pool at ``mount_point``, or exit 1 with the discovery error."""
-    pool = find_pool(mount_point)
+def require_pool(mount_point: str | Path | None) -> Pool:
+    """The pool at ``mount_point``, or exit 1 with the discovery error.
+
+    ``None`` (no pool auto-detected for the cwd, none passed) is a
+    first-class input: it exits with guidance, never a TypeError.
+    """
+    pool = find_pool(mount_point) if mount_point is not None else None
     if pool is None:
-        print(f"Error: no mergerfs pool found at '{mount_point}'")
+        where = "the current directory" if mount_point is None else f"'{mount_point}'"
+        print(f"Error: no mergerfs pool found at {where} — pass --pool PATH")
         sys.exit(1)
     return pool

@@ -16,6 +16,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: git config core.hooksPath .githooks
       - run: uv run --locked --python ${{ matrix.python }} --with pytest pytest -q
+      - if: matrix.python == '3.14'
+        run: uv run --locked --python ${{ matrix.python }} --with pytest --with pyright==1.1.414 pyright
 
   lint:
     runs-on: ubuntu-latest

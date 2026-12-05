@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 from dataclasses import asdict
+from typing import Any
 
 import pytest
 
@@ -31,8 +32,8 @@ def state_dir(tmp_path, monkeypatch):
     return directory
 
 
-def _entry(**kw):
-    fields = dict(
+def _entry(**kw: Any):
+    fields: dict[str, Any] = dict(
         pool_path="models/x.gguf",
         source_branch="r1_ai",
         target_branch="ssd_ai",

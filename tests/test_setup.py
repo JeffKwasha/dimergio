@@ -19,6 +19,7 @@ def test_install_fatrace_copies_and_preserves_date(tmp_path):
 
     copy = setup.install_fatrace(bin_dir, system)
 
+    assert copy is not None
     assert copy == bin_dir / "fatrace"
     assert copy.read_bytes() == b"fatrace"
     assert stat.S_IMODE(copy.stat().st_mode) == 0o750
@@ -29,6 +30,7 @@ def test_install_fatrace_keeps_a_current_copy(tmp_path):
     system = _fake_fatrace(tmp_path / "system-fatrace")
     bin_dir = tmp_path / "bin"
     copy = setup.install_fatrace(bin_dir, system)
+    assert copy is not None
     inode = copy.stat().st_ino
 
     assert setup.install_fatrace(bin_dir, system) == copy
@@ -39,6 +41,7 @@ def test_install_fatrace_refreshes_a_stale_copy(tmp_path):
     system = _fake_fatrace(tmp_path / "system-fatrace")
     bin_dir = tmp_path / "bin"
     copy = setup.install_fatrace(bin_dir, system)
+    assert copy is not None
     copy.write_bytes(b"old")
 
     assert setup.install_fatrace(bin_dir, system) == copy

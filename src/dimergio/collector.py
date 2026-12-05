@@ -11,7 +11,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Callable
+from typing import Callable, cast
 
 from .model import (
     FileAccumulator,
@@ -1376,7 +1376,7 @@ class Collector:
         runs on the sampler thread.
         """
         for key, seconds in charges.items():
-            path, pid = key
+            path, pid = cast("tuple[Path, int]", key)
             acc = self._accumulators.get(path)
             if acc is not None:
                 acc.charge(seconds)

@@ -14,6 +14,7 @@ authenticates sudo itself.
 import os
 import shutil
 import subprocess
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -209,7 +210,7 @@ def test_alive_but_denied_watches_exit_before_tui(tmp_path, monkeypatch, capsys)
     assert "Operation not permitted" in err
     assert "setcap cap_sys_admin,cap_dac_read_search+ep" in err
     assert "NOPASSWD" not in err
-    Collector._run_passive.assert_not_called()
+    cast(Any, Collector._run_passive).assert_not_called()
 
 
 def test_alive_with_benign_stderr_still_runs(tmp_path, monkeypatch):
@@ -220,7 +221,7 @@ def test_alive_with_benign_stderr_still_runs(tmp_path, monkeypatch):
 
     _collector(tmp_path).run()
 
-    Collector._run_passive.assert_called_once()
+    cast(Any, Collector._run_passive).assert_called_once()
 
 
 def test_unrelated_startup_death_prints_no_procedure(tmp_path, monkeypatch, capsys):

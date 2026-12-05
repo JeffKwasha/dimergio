@@ -108,8 +108,7 @@ def apply_caps(fatrace: Path, tracer: Path | None, interactive: bool = False) ->
 
 
 def run_setup(rebuild: bool = False, interactive: bool | None = None) -> int:
-    if interactive is None:
-        interactive = sys.stdin.isatty()
+    is_interactive = sys.stdin.isatty() if interactive is None else interactive
     bin_dir = package_bin()
     bpf_dir = package_bpf()
     fatrace = install_fatrace(bin_dir)
@@ -118,7 +117,7 @@ def run_setup(rebuild: bool = False, interactive: bool | None = None) -> int:
         return 1
     if (bpf_dir / "Makefile").is_file() and tracer is None:
         return 1
-    if not apply_caps(fatrace, tracer, interactive=interactive):
+    if not apply_caps(fatrace, tracer, interactive=is_interactive):
         return 1
     print(f"helpers live in {bin_dir}; a non-editable tool uninstall removes them with the package")
     return 0

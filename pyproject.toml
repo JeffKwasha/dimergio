@@ -36,3 +36,4 @@ pythonpath = ["src"]
 pythonPlatform = "Linux"
 venvPath = "."
 venv = ".venv"
+exclude = ["**/build"]

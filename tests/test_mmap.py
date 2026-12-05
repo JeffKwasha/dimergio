@@ -296,6 +296,7 @@ def test_send_writes_bytes_to_the_tracer():
     w._proc = proc
     try:
         w._send("+42\n")
+        assert proc.stdout is not None
         assert proc.stdout.readline() == b"+42\n"
     finally:
         proc.terminate()

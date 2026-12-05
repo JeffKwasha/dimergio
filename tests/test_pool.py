@@ -22,9 +22,12 @@ def test_mount_for_exact_and_nested_longest_prefix():
         _mount("/dev/nvme1n1p1", "/mnt/@/n128", fstype="ext4"),
     ])
 
-    assert table.mount_for(Path("/mnt/@/n128")).source == "/dev/nvme1n1p1"
-    assert table.mount_for(Path("/mnt/@/n128/ai")).source == "/dev/nvme1n1p1"
-    assert table.mount_for(Path("/mnt/other")).source == "/dev/sda1"
+    n128 = table.mount_for(Path("/mnt/@/n128"))
+    n128_ai = table.mount_for(Path("/mnt/@/n128/ai"))
+    other = table.mount_for(Path("/mnt/other"))
+    assert n128 is not None and n128.source == "/dev/nvme1n1p1"
+    assert n128_ai is not None and n128_ai.source == "/dev/nvme1n1p1"
+    assert other is not None and other.source == "/dev/sda1"
     assert table.mount_for(Path("/elsewhere")) is None
 
 
@@ -48,7 +51,8 @@ def test_read_decodes_octal_escapes_and_dedupes_mountpoints(tmp_path):
     assert table.mount_for(Path("/mnt/with space")) is not None
     assert table.mergerfs_mountpoints()[0].mountpoint == Path("/mnt/ai")
     # Stacked mountpoints collapse to the last entry.
-    assert table.mount_for(Path("/mnt/ai")).source == "/dev/sdb1"
+    stacked = table.mount_for(Path("/mnt/ai"))
+    assert stacked is not None and stacked.source == "/dev/sdb1"
 
 
 def test_volume_roots_subvolume_and_subdirectory_of_subvolume():
@@ -282,6 +286,26 @@ def test_mover_allows_nc_target(tmp_path):
 
     assert succeeded == 1
     assert failed == 0
+
+
+def test_find_pool_none_returns_none():
+    assert pool_mod.find_pool(None) is None
+
+
+def test_require_pool_none_exits_with_guidance(capsys):
+    with pytest.raises(SystemExit) as exc:
+        pool_mod.require_pool(None)
+
+    assert exc.value.code == 1
+    assert "--pool" in capsys.readouterr().out
+
+
+def test_watch_parser_pool_defaults_none_outside_pool(tmp_path, monkeypatch):
+    from dimergio.cli import build_parser
+
+    monkeypatch.chdir(tmp_path)
+
+    assert build_parser().parse_args(["watch"]).pool is None
 
 
 def test_sanitize_cwd_recovers_from_deleted_cwd(tmp_path, monkeypatch):

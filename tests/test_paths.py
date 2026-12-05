@@ -10,6 +10,7 @@ pin that a live watch and an offline log replay track the same files.
 
 import os
 from pathlib import Path
+from typing import Any, cast
 
 from dimergio.collector import Collector, IOWaitSampler
 from dimergio.model import Branch, Pool, ReadEvent
@@ -338,7 +339,7 @@ def test_io_domains_group_branches_by_device_set(tmp_path, monkeypatch):
     devices = {pool.branches[0].path: ["dm-0", "dm-1"], pool.branches[1].path: ["dm-0", "dm-1"]}
     monkeypatch.setattr(pool_mod, "branch_devices", lambda path, mounts: devices[path])
 
-    domains, branch_to_domain = pool_mod.io_domains(pool.branches, [])
+    domains, branch_to_domain = pool_mod.io_domains(pool.branches, MountTable([]))
 
     assert domains == [["dm-0", "dm-1"]]
     assert branch_to_domain == [0, 0]
@@ -351,7 +352,7 @@ def test_io_domains_split_distinct_devices(tmp_path, monkeypatch):
     devices = {pool.branches[0].path: ["dm-0"], pool.branches[1].path: []}
     monkeypatch.setattr(pool_mod, "branch_devices", lambda path, mounts: devices[path])
 
-    domains, branch_to_domain = pool_mod.io_domains(pool.branches, [])
+    domains, branch_to_domain = pool_mod.io_domains(pool.branches, MountTable([]))
 
     assert domains == [["dm-0"], []]
     assert branch_to_domain == [0, 1]
@@ -384,7 +385,7 @@ def test_on_mmap_folds_faults_into_reads_and_iowait(tmp_path):
     c = _collector(tmp_path)
     sampler = IOWaitSampler([[]], [0], 10)
     c._sampler = sampler
-    c._mmap_watcher.resolve_path = lambda pid, ino: pool_path
+    cast(Any, c._mmap_watcher).resolve_path = lambda pid, ino: pool_path
 
     c._on_mmap(99, 1234, 5)
 
@@ -399,7 +400,7 @@ def test_on_mmap_drops_paths_outside_the_pool(tmp_path):
     c._sampler = IOWaitSampler([[]], [0], 10)
     outside = tmp_path / "outside.bin"
     outside.write_bytes(b"x")
-    c._mmap_watcher.resolve_path = lambda pid, ino: outside
+    cast(Any, c._mmap_watcher).resolve_path = lambda pid, ino: outside
 
     c._on_mmap(99, 1234, 1)
 
@@ -410,7 +411,7 @@ def test_unresolved_mmap_is_reported_once(tmp_path, caplog):
     """Faults that cannot be named must be visible, not silently dropped."""
     c = _collector(tmp_path)
     c._sampler = IOWaitSampler([[]], [0], 10)
-    c._mmap_watcher.resolve_path = lambda pid, ino: None
+    cast(Any, c._mmap_watcher).resolve_path = lambda pid, ino: None
 
     c._on_mmap(99, 1234, 3)
     assert c._mmap_notice is not None
