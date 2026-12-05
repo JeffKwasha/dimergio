@@ -40,6 +40,14 @@ from actual observation.
 
 ## Install
 
+From the repository:
+
+```bash
+uv tool install git+https://github.com/JeffKwasha/dimergio
+```
+
+From a checkout:
+
 ```bash
 uv tool install .
 ```
