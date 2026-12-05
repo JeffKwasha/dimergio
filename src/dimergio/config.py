@@ -33,10 +33,3 @@ def load() -> dict:
     except (json.JSONDecodeError, OSError):
         return dict(DEFAULTS)
 
-
-def save(cfg: dict) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG_FILE.with_suffix(".tmp")
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2)
-    tmp.replace(CONFIG_FILE)

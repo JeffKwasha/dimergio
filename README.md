@@ -386,7 +386,11 @@ Missing keys are filled from defaults — you only need to list overrides.
   preserves both copies on mismatch.
 - Non-verify errors (disk full, permission denied) skip the file and
   continue; the partial copy is cleaned up.
-- Full undo is always available via `dimergio undo`.
+- Full undo is always available via `dimergio undo`. Undo restores the
+  original before deleting the fast-branch copy; if the original is
+  missing it reports that and leaves both the copy and its state entry
+  intact — it never deletes the last remaining copy. Cleanup likewise
+  marks an entry verified only after actually unlinking its original.
 
 ## Permissions
 
@@ -451,23 +455,36 @@ using `--sudo`).
 
 ## Pool Discovery
 
-dimergio discovers mergerfs pools by scanning `/proc/*/cmdline` for
-mergerfs processes (not via `/proc/mounts`, because FUSE filesystems
-don't expose branch paths in mountinfo). Each branch is mapped to its
-block device (`dm-X`) via `/proc/mounts` and checked for the
-`rotational` flag in `/sys/block/*/queue/rotational`.
+dimergio discovers mergerfs pools from the `fuse.mergerfs` mounts in
+`/proc/mounts`, reading each pool's live runtime config — the
+`user.mergerfs.branches` xattr on `<mount>/.mergerfs`, which is already
+glob-expanded with an explicit mode (`RW`/`RO`/`NC`) per branch and
+reflects runtime branch changes. When the xattrs are unavailable it
+falls back to scanning `/proc/*/cmdline` for mergerfs processes. Branch
+specs parse mergerfs' grammar (`path[=MODE[,SIZE]]`, stripped only when
+the suffix validates); a configured branch that does not currently exist
+is warned about by name, never silently dropped. `NC` branches are
+eligible manual move targets — manually managing no-create branches is
+dimergio's job — while `RO` branches are never offered as targets.
+
+Each branch is mapped to its block device via the longest-prefix mount
+match in `/proc/mounts` (a branch that is a subdirectory of a mount
+belongs to that mount) and checked for the `rotational` flag in
+`/sys/block/*/queue/rotational`.
 
 Branches are classified into speed tiers (nvme, ssd, hdd) based on
-the rotational flag and device name prefix. Short labels are derived
-from the last path component with common suffixes stripped.
+the rotational flag and device name prefix. Display labels are derived
+from the last path component with common suffixes stripped and made
+unique per pool; they are never used as identity — persistent state
+stores branch paths.
 
 Fatrace marks each btrfs filesystem through its top-level subvolume mount (not
 FUSE), and the paths it reports arrive through that volume mount — for example
 `/mnt/dev/HGST_r1/@/ai/models/x.gguf` — then get remapped to pool-relative via
-the volume map. One resolver in `pool.py` does this for the live TUI and for
-`--from-log`, so both track the same files. Symlinks are resolved to the real
-file, and a file is tracked when it lives under the data path or is reachable
-through a symlink there.
+the volume map. One resolver (`PoolPaths` in `pool.py`) does this for the live
+TUI and for `--from-log`, so both track the same files. Symlinks are resolved
+to the real file, and a file is tracked when it lives under the data path or
+is reachable through a symlink there.
 
 Branches that share a set of block devices (one btrfs pool) also share an
 **IO domain**: their `io_ticks` are summed before the per-event share is

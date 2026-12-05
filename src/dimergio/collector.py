@@ -311,7 +311,7 @@ class Collector:
         self._mmap_notice: str | None = None
         self._mmap_unresolved = 0
         self._mmap_watcher = MmapWatcher(
-            path_ok=lambda p: self._resolve_tracked_path(p) is not None,
+            path_ok=lambda p: self._paths.tracked(p) is not None,
             use_sudo=use_sudo,
             interval_ms=iowait_interval_ms,
             on_failure=self._on_mmap_failure,
@@ -344,7 +344,7 @@ class Collector:
                 for e in it:
                     try:
                         if e.is_symlink():
-                            target = self._canonicalize(Path(os.path.realpath(e.path)))
+                            target = self._paths.canonical(Path(os.path.realpath(e.path)))
                             if target is None or target.is_dir():
                                 continue
                             rel = Path(e.path).relative_to(self.data_path)
@@ -358,11 +358,8 @@ class Collector:
                         continue
         return result
 
-    def _canonicalize(self, path: Path) -> Path | None:
-        return self._paths.canonical(path)
-
     def _display_name_for(self, path: Path) -> str:
-        target = self._canonicalize(path)
+        target = self._paths.canonical(path)
         if target is not None:
             link = self._symlink_map.get(target)
             if link is not None:
@@ -1283,9 +1280,6 @@ class Collector:
             t.join(timeout=1)
             termios.tcsetattr(_fd, termios.TCSADRAIN, _old_term)
 
-    def _resolve_tracked_path(self, path: Path) -> Path | None:
-        return self._paths.tracked(path)
-
     def feed_line(self, line: str, sampler: IOWaitSampler | None = None) -> ReadEvent | None:
         """Ingest one fatrace line: tracked-path and branch resolution,
         write marking, accumulation, and (live only) sampler recording.
@@ -1305,7 +1299,7 @@ class Collector:
                 logger.info("  parse: uid=%d != my_uid=%d path=%s", uid, self._my_uid, path_str[:80])
             return None
 
-        file_path = self._resolve_tracked_path(Path(path_str))
+        file_path = self._paths.tracked(Path(path_str))
         if file_path is None:
             if self._verbose:
                 logger.info("  parse: not in data_path and no volume remap: %s", path_str[:80])
@@ -1322,7 +1316,7 @@ class Collector:
             s.write_count += 1
             s.last_seen = ts
             s.process_name = proc
-            branch_idx = self._resolve_branch(file_path)
+            branch_idx = self._paths.branch(file_path)
             if branch_idx is not None:
                 acc = self._get_acc(file_path, branch_idx, ts)
                 acc.write_count += 1
@@ -1335,7 +1329,7 @@ class Collector:
         pid = int(m.group("pid"))
         proc = m.group("proc")
 
-        branch_idx = self._resolve_branch(file_path)
+        branch_idx = self._paths.branch(file_path)
         if branch_idx is None:
             # Symlink/mergerfs artifact with no real branch location: drop, don't guess.
             if self._verbose:
@@ -1396,12 +1390,12 @@ class Collector:
         if path is None:
             self._note_unresolved_mmap()
             return
-        norm = self._resolve_tracked_path(path)
+        norm = self._paths.tracked(path)
         if norm is None:
             return
 
         ts = time.time()
-        branch_idx = self._resolve_branch(norm)
+        branch_idx = self._paths.branch(norm)
         if branch_idx is None:
             if self._verbose:
                 logger.info("  mmap: no branch holds %s — dropped", norm)
@@ -1425,6 +1419,3 @@ class Collector:
         reason = "mmap faults seen but no mapping matched the faulting address"
         logger.warning("%s", reason)
         self._mmap_notice = reason
-
-    def _resolve_branch(self, path: Path) -> int | None:
-        return self._paths.branch(path)

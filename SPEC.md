@@ -35,8 +35,9 @@ benchmarking is performed. No assumptions are made about hardware latency.
          │
          ├── __init__.py      Package version (0.1.1)
          ├── __main__.py      Entry point (python -m dimergio), logging config
-         ├── pool.py          Mergerfs discovery, branch speed class, IO domains, and the
-         │                    single pool-space path resolver used by every command
+         ├── pool.py          MountTable, branch-spec parsing, mergerfs discovery,
+         │                    IO domains, and PoolPaths (the single pool-space
+         │                    path-identity owner used by every command)
          ├── collector.py     fatrace subprocess, IOWaitSampler, Rich TUI (BROWSE + PREVIEW),
          │                    process tracking, branch marking, file selection
          ├── tui_keys.py      Key bindings, terminfo lookup, escape-sequence normalization

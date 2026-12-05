@@ -124,7 +124,7 @@ def test_canonicalize_symlink_to_real(tmp_path):
     (tmp_path / "pool" / "models" / "M.bin").symlink_to(real)
 
     c = _collector(tmp_path)
-    assert c._resolve_tracked_path(tmp_path / "pool" / "models" / "M.bin") == tmp_path / "pool" / "data" / "real.bin"
+    assert c._paths.tracked(tmp_path / "pool" / "models" / "M.bin") == tmp_path / "pool" / "data" / "real.bin"
 
 
 def test_canonicalize_outside_pool_returns_none(tmp_path):
@@ -132,7 +132,7 @@ def test_canonicalize_outside_pool_returns_none(tmp_path):
     (tmp_path / "pool" / "models" / "bad.bin").symlink_to("/etc/hostname")
 
     c = _collector(tmp_path)
-    assert c._resolve_tracked_path(tmp_path / "pool" / "models" / "bad.bin") is None
+    assert c._paths.tracked(tmp_path / "pool" / "models" / "bad.bin") is None
 
 
 def _subdir_pool(root: Path) -> Pool:
@@ -196,7 +196,7 @@ def test_resolve_tracked_symlink_escape_outside_data(tmp_path):
     c = _volume_collector(tmp_path)
 
     vol = tmp_path / "volroot" / "@" / "ai" / "huggingface" / "hub" / "models--x--GGUF" / "blobs" / "176a6a3f"
-    canonical = c._resolve_tracked_path(vol)
+    canonical = c._paths.tracked(vol)
     assert canonical == tmp_path / "pool" / "huggingface" / "hub" / "models--x--GGUF" / "blobs" / "176a6a3f"
     assert canonical is not None
     assert c._display_name_for(canonical) == "Model.gguf"
@@ -208,7 +208,7 @@ def test_resolve_tracked_unrelated_outside_data_dropped(tmp_path):
     c = _volume_collector(tmp_path)
 
     vol = tmp_path / "volroot" / "@" / "ai" / "unrelated" / "f.bin"
-    assert c._resolve_tracked_path(vol) is None
+    assert c._paths.tracked(vol) is None
 
 
 def test_resolve_branch_pool_space_outside_data(tmp_path):
@@ -216,7 +216,7 @@ def test_resolve_branch_pool_space_outside_data(tmp_path):
     c = _subdir_collector(tmp_path)
 
     pool_path = tmp_path / "pool" / "huggingface" / "hub" / "models--x--GGUF" / "blobs" / "176a6a3f"
-    assert c._resolve_branch(pool_path) == 0  # held by branch r1
+    assert c._paths.branch(pool_path) == 0  # held by branch r1
 
 
 def test_mover_dry_run_symlink_escape_blob(tmp_path, monkeypatch):
@@ -248,8 +248,8 @@ def test_resolve_branch_none_when_unlocatable(tmp_path):
     _real_file(tmp_path)
 
     c = _collector(tmp_path)
-    assert c._resolve_branch(tmp_path / "pool" / "ghost" / "x.bin") is None
-    assert c._resolve_branch(tmp_path / "pool" / "data" / "real.bin") == 0
+    assert c._paths.branch(tmp_path / "pool" / "ghost" / "x.bin") is None
+    assert c._paths.branch(tmp_path / "pool" / "data" / "real.bin") == 0
 
 
 def test_feed_line_drops_unresolvable_read(tmp_path):
