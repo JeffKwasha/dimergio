@@ -19,6 +19,12 @@ dependencies = [
 [project.scripts]
 dimergio = "dimergio.__main__:main"
 
+[dependency-groups]
+dev = [
+    "pytest",
+    "pyright==1.1.414",
+]
+
 [tool.setuptools]
 include-package-data = true
 
