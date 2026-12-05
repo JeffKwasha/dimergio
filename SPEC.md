@@ -551,8 +551,9 @@ Shows live-updating file table, process stats, and tier summary:
 │ 4 2,100   8.200    ssd   ──→  nvme   Data/sounds/music.pak                                              │
 │ 5 1,800   7.100    r1    ──→  ssd    Data/shaders/compiled.glsl                                          │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ Tier reads:  nvme      0 (  0%)   ssd   2.4K ( 50%)    r1   2.4K ( 50%)                                 │
-│      iowait:  nvme   0.0s (  0%)   ssd   7.2s ( 28%)    r1  18.1s ( 72%)                                  │
+│                    nvme         ssd           r1                                                        │
+│  Tier reads:     0 (0%)  2.4K (50%)   2.4K (50%)                                                        │
+│  iowait:      0.0s (0%)  7.2s (28%)  18.1s (72%)                                                        │
 │ est. iowait saved 25.3s   est. move time 2.1s   space required  nvme 2.1GB  ssd 566MB                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
@@ -582,8 +583,9 @@ Color-coded by speed class: blue=HDD, cyan=SSD, green=NVMe.
 │ 4  ssd   ──→  nvme   Data/sounds/music.pak                                       128MB                │
 │ 5  r1    ──→  ssd    Data/shaders/compiled.glsl                                    64MB                │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ Tier reads:  nvme      0 (  0%)   ssd   2.4K ( 50%)    r1   2.4K ( 50%)                                 │
-│      iowait:  nvme   0.0s (  0%)   ssd   7.2s ( 28%)    r1  18.1s ( 72%)                                  │
+│                    nvme         ssd           r1                                                        │
+│  Tier reads:     0 (0%)  2.4K (50%)   2.4K (50%)                                                        │
+│  iowait:      0.0s (0%)  7.2s (28%)  18.1s (72%)                                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 

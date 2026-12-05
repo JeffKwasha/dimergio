@@ -252,29 +252,29 @@ def test_pool_labels_single_branch_uses_basename():
     assert pool.labels() == ["ssd"]
 
 
-def test_tier_segment_columns_align():
-    import re
+def test_tier_table_columns_align():
+    import io
 
-    from dimergio.collector import _tier_segment
+    from rich.console import Console
 
-    labels = ["r1_ai", "ssd_ai", "n128/ai", "n2tb_ai"]
-    width = max(len(label) for label in labels)
-    reads = [_tier_segment(label, width, "0", 6, 0.0, "blue") for label in labels]
-    iowait = [_tier_segment(label, width, "0.0s", 6, 0.0, "blue") for label in labels]
+    from dimergio.collector import _tier_table
 
-    def plain(seg):
-        return re.sub(r"\[/?[a-z]+\]", "", seg)
+    branches = [
+        Branch(path=Path("/r1"), device="", rotational=True, speed_class="hdd"),
+        Branch(path=Path("/ssd"), device="", rotational=False, speed_class="ssd"),
+        Branch(path=Path("/n128/games"), device="", rotational=False, speed_class="nvme"),
+    ]
+    table = _tier_table(branches, ["r1", "ssd", "n128/games"], [0, 2400, 42], [0.0, 7.2, 18.1])
 
-    # Labels right-align to the widest label; values end in the same
-    # column for every branch, on both rows.
-    for seg, label in zip(reads, labels):
-        assert plain(seg).index(label) == width - len(label)
-    assert {plain(seg).index("0 (") for seg in reads} == {width + 1 + 5}
-    assert {plain(seg).index("s (") for seg in iowait} == {width + 1 + 5}
-    # Percentages start in the same column on both rows.
-    assert plain(reads[0]).index("(") == plain(iowait[0]).index("(")
-    assert len({len(plain(seg)) for seg in reads}) == 1
-    assert len({len(plain(seg)) for seg in iowait}) == 1
+    buf = io.StringIO()
+    Console(file=buf, width=100, force_terminal=False).print(table)
+    header, reads, iowait = [line for line in buf.getvalue().splitlines() if line.strip()]
+
+    # Right-aligned cells: each branch's cell ends in the same column on both rows.
+    assert reads.index("(98%)") + len("(98%)") == iowait.index("(28%)") + len("(28%)")
+    assert reads.index("(2%)") + len("(2%)") == iowait.index("(72%)") + len("(72%)")
+    # Header labels sit over their own columns, in order.
+    assert header.index("r1") < header.index("ssd") < header.index("n128/games")
 
 
 def test_next_eligible_target_skips_ro_and_clears_at_source():

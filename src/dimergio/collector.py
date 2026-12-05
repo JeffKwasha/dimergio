@@ -11,7 +11,10 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Callable, cast
+from typing import TYPE_CHECKING, Callable, cast
+
+if TYPE_CHECKING:
+    from rich.table import Table
 
 from .model import (
     FileAccumulator,
@@ -248,13 +251,32 @@ def _print_copy_command(file, lead: str) -> None:
     )
 
 
-def _tier_segment(label: str, label_width: int, value: str, value_width: int, pct: float, color: str) -> str:
-    """One branch segment of a tier line, column-aligned by format widths.
+def _fmt_secs(v: float) -> str:
+    return f"{v:.1f}" if v < 1000 else fmt_si(v)
 
-    Labels right-align to the widest label so every branch's label edge
-    and value sit in the same columns.
-    """
-    return f"[{color}]{label:>{label_width}} {value:>{value_width}} ({pct:>3.0f}%)[/{color}]"
+
+def _tier_table(branches, labels, tier_reads, tier_iowait) -> "Table":
+    """Reads/iowait per branch as a Rich table — one column per branch,
+    so Rich's layout guarantees the columns align (no manual padding)."""
+    from rich.table import Table
+    from rich.text import Text
+
+    total_r = sum(tier_reads) or 1
+    total_io = sum(tier_iowait) or 1.0
+    table = Table(show_header=True, header_style="bold", box=None, padding=(0, 1), expand=False)
+    table.add_column("")
+    for label, branch in zip(labels, branches):
+        color = speed_color(branch.speed_class)
+        table.add_column(Text.from_markup(f"[{color}]{label}[/{color}]"), justify="right")
+    table.add_row(
+        "[bold]Tier reads:[/bold]",
+        *[f"{fmt_si(n)} ({n / total_r * 100:.0f}%)" for n in tier_reads],
+    )
+    table.add_row(
+        "[bold]iowait:[/bold]",
+        *[f"{_fmt_secs(v)}s ({v / total_io * 100:.0f}%)" for v in tier_iowait],
+    )
+    return table
 
 
 def _next_eligible_target(branches, source_idx: int, current_idx: int | None) -> int | None:
@@ -671,9 +693,6 @@ class Collector:
         branches = self.pool.branches
         branch_labels = self.pool.labels()
 
-        def _fmt_secs(v: float) -> str:
-            return f"{v:.1f}" if v < 1000 else fmt_si(v)
-
         def _fmt_duration(secs: float) -> str:
             m, s = divmod(int(secs), 60)
             h, m = divmod(m, 60)
@@ -921,27 +940,7 @@ class Collector:
                 idx = acc.branch_idx if acc.branch_idx < len(branches) else 0
                 tier_reads[idx] += acc.total_reads
                 tier_iowait[idx] += acc.iowait_debt
-            total_r = sum(tier_reads) or 1
-            total_io = sum(tier_iowait) or 1.0
-            label_width = max((len(label) for label in branch_labels), default=0)
-            reads_parts = [
-                _tier_segment(
-                    branch_labels[i], label_width, fmt_si(tier_reads[i]), 6,
-                    tier_reads[i] / total_r * 100, speed_color(b.speed_class),
-                )
-                for i, b in enumerate(branches)
-            ]
-            iowait_parts = [
-                _tier_segment(
-                    branch_labels[i], label_width, _fmt_secs(tier_iowait[i]) + "s", 6,
-                    tier_iowait[i] / total_io * 100, speed_color(b.speed_class),
-                )
-                for i, b in enumerate(branches)
-            ]
-            tier_stats = Text.from_markup(
-                f"[bold]Tier reads:[/bold]  {'  '.join(reads_parts)}\n"
-                f"[bold]     iowait:[/bold]  {'  '.join(iowait_parts)}"
-            )
+            tier_stats = _tier_table(branches, branch_labels, tier_reads, tier_iowait)
 
             est_saved, est_time, space_req = _calc_select_stats()
             space_parts = [
