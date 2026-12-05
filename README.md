@@ -529,60 +529,10 @@ BROWSE mode ────────────────────── B
 - **automatic balancing?** — The user always reviews and confirms
   migrations. dimergio is an assistant, not an autonomous balancer.
 
-## Attribution
-
-People may be named Claude; the vendor's product may not be used or
-credited anywhere in this repository — not as an author or committer
-identity, not in a `Co-authored-by` credit trailer, not in content, not
-in a ref name. Message and PR prose are free: complaining that some model
-fucked up a file is fine, because GitHub only credits what it parses
-structurally, and that is exactly what the gate regexes. The gate blocks
-two things from one list: the company name — which survives any interface
-rename, because domains, emails, URLs, and package scopes carry it
-whatever the tool is called — and the current product markers (tool,
-sites, apps, model IDs). Other tools are not the subject of this gate.
-Enforcement is layered, and every layer runs the same program,
-`scripts/check-attribution.sh`:
-
-- **At commit time** — `.githooks/pre-commit` rejects an identity that
-  trips the pattern list (including `-c user.name=...` overrides passed
-  on the command line) and staged content that contains a match;
-  `.githooks/commit-msg` checks the message's credit trailers, not its
-  prose. The commit object is never created.
-- **At push time** — `.githooks/pre-push` re-checks the real commit
-  objects being pushed (identity, credit trailers, content) plus the
-  ref name, so rebases, cherry-picks, and `--no-verify` cannot slip past
-  the commit hooks.
-- **In CI** — `.github/workflows/attribution.yml` runs the same program
-  on every push and pull request: the commit range, the checked-out
-  tree, the ref name, and the PR's credit trailers (title and body
-  prose stay free). This layer cannot be bypassed locally.
-
-Enable the hooks once per clone (already set in this checkout):
-
-```bash
-git config core.hooksPath .githooks
-```
-
-The pattern list lives only in `scripts/check-attribution.sh`. A ban has
-to name what it bans, so the script, `LICENSE`, and `README.md` are the only
-files exempt from the content rule (the script's exemption follows its own
-path, not a hardcoded entry, so it survives a rename). The license and this
-page must name the excluded party; every other file is scanned. The tests
-build their fixtures from string fragments so no other file carries the
-patterns. A person named Claude passes on sight; the company and its product
-do not — whatever the interface ends up being called.
-
 ## License
 
-BSD-3-Clause with an Anthropic exclusion. This is a source-available license,
-not an OSI-approved open source license: the rights do not extend to
-Anthropic, PBC, its subsidiaries or affiliates, or to any direct or beneficial
-holder of equity or other ownership interest in Anthropic, PBC. Employees and
-contractors may use the software in their individual capacity, not on the
-entity's behalf. See [LICENSE](LICENSE).
+BSD-3-Clause with an Anthropic exclusion. See [LICENSE](LICENSE).
 
-Contributions are a separate test. Nothing authored by, generated with, or
-paid for by Anthropic may enter this repository, whether a model or an
-employee produced it. Using Anthropic models to read the code or run dimergio,
-including as agents, is fine; the restriction is on what enters the tree.
+## Attribution
+
+Nothing authored by, generated with, or paid for by Anthropic can contribute to this repository.
