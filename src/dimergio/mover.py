@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .model import MoveEntry, MovePlan, Pool, fmt_bytes
-from .pool import MountTable, PoolContext, PoolPaths
+from .pool import MountTable, PoolPaths
 from .state import StateManager
 
 
@@ -36,7 +36,7 @@ def execute_move_plan(
     verify: bool = False,
     dry_run: bool = False,
 ) -> tuple[int, int, list[str], list[dict], int]:
-    state = PoolContext(pool).state
+    state = StateManager(pool)
     labels = pool.labels()
     paths = PoolPaths(pool, MountTable.read(), pool.mount)
     total = len(plans)
@@ -66,7 +66,7 @@ def execute_move_plan(
         if dst_branch.mode == "RO":
             print(f"  {i}/{total} ✗ {label:<50s}  target branch {dst_branch.path} is read-only (RO)")
             failed.append(str(rel))
-            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": 0, "ok": False})
+            operations.append({"pool_path": str(rel), "src_idx": plan.file.branch_idx, "dst_idx": plan.target_branch_idx, "bytes": 0, "ok": False})
             continue
 
         # Resolve symlinks to the real file; live sessions track canonical paths.
@@ -76,7 +76,7 @@ def execute_move_plan(
         if not src_path.exists():
             print(f"  {i}/{total} \u2717 {label:<50s}  source not found: {src_path} (stale or recorded via a symlink — re-run watch to re-track)")
             failed.append(str(rel))
-            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": 0, "ok": False})
+            operations.append({"pool_path": str(rel), "src_idx": plan.file.branch_idx, "dst_idx": plan.target_branch_idx, "bytes": 0, "ok": False})
             continue
 
         if dry_run:
@@ -85,11 +85,11 @@ def execute_move_plan(
             continue
 
         try:
-            entry = _copy_and_rename(src_path, dst_path, prefix, state, str(rel), src_label, dst_label, verify)
+            entry = _copy_and_rename(src_path, dst_path, prefix, state, str(rel), src_branch.path, dst_branch.path, verify)
 
             copied = entry.file_size
             total_bytes += copied
-            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": copied, "ok": True})
+            operations.append({"pool_path": str(rel), "src_idx": plan.file.branch_idx, "dst_idx": plan.target_branch_idx, "bytes": copied, "ok": True})
             print(f"  {i}/{total} \u2713 {label:<50s}  {src_label} \u2192 {dst_label}  {fmt_bytes(copied)}")
             succeeded += 1
 
@@ -98,7 +98,7 @@ def execute_move_plan(
                 dst_path.unlink(missing_ok=True)
             print(f"  {i}/{total} \u2717 {label:<50s}  {e}")
             failed.append(str(rel))
-            operations.append({"pool_path": str(rel), "src": src_label, "dst": dst_label, "bytes": 0, "ok": False})
+            operations.append({"pool_path": str(rel), "src_idx": plan.file.branch_idx, "dst_idx": plan.target_branch_idx, "bytes": 0, "ok": False})
 
     print()
     if succeeded:
@@ -121,8 +121,8 @@ def _copy_and_rename(
     prefix: str,
     state: StateManager,
     pool_path: str,
-    src_label: str,
-    dst_label: str,
+    src_branch: Path,
+    dst_branch: Path,
     verify: bool,
 ) -> MoveEntry:
     if not dst_path.parent.exists():
@@ -154,8 +154,8 @@ def _copy_and_rename(
 
     entry = MoveEntry(
         pool_path=pool_path,
-        source_branch=src_label,
-        target_branch=dst_label,
+        source_branch=str(src_branch),
+        target_branch=str(dst_branch),
         original_basename=src_path.name,
         renamed_basename=renamed_name,
         moved_at=datetime.now(tz=timezone.utc).isoformat(),

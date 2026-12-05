@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .model import SPEED_WEIGHTS, Branch, Pool, speed_class_for
-from .state import StateManager
 
 logger = logging.getLogger(__name__)
 
@@ -512,47 +511,11 @@ def find_pool_for_cwd() -> Pool | None:
     return None
 
 
-class PoolContext:
-    """A resolved mergerfs pool plus its derived state and branch lookups.
 
-    The single source of pool identity: every command and helper goes through
-    it so the pool name used for state files cannot diverge. Accepts a
-    ``Pool`` or a mount path/string (resolved via :func:`find_pool`).
-    """
-
-    def __init__(self, pool_or_mount: "Pool | str | Path"):
-        if isinstance(pool_or_mount, Pool):
-            self.pool = pool_or_mount
-        else:
-            resolved = find_pool(pool_or_mount)
-            if resolved is None:
-                print(f"Error: no mergerfs pool found at '{pool_or_mount}'")
-                sys.exit(1)
-            self.pool = resolved
-
-        self._state: "StateManager | None" = None
-
-    @property
-    def name(self) -> str:
-        return self.pool.name
-
-    @property
-    def mount(self) -> Path:
-        return self.pool.mount
-
-    @property
-    def branches(self) -> list["Branch"]:
-        return self.pool.branches
-
-    @property
-    def state(self) -> "StateManager":
-        if self._state is None:
-            self._state = StateManager(self.pool.name)
-        return self._state
-
-    def branch_path(self, label: str) -> Path | None:
-        # v1 state entries store branch basenames; v2 stores paths (step 8).
-        for b in self.pool.branches:
-            if b.path.name == label or str(b.path) == label:
-                return b.path
-        return None
+def require_pool(mount_point: str | Path) -> Pool:
+    """The pool at ``mount_point``, or exit 1 with the discovery error."""
+    pool = find_pool(mount_point)
+    if pool is None:
+        print(f"Error: no mergerfs pool found at '{mount_point}'")
+        sys.exit(1)
+    return pool

@@ -694,19 +694,13 @@ class Collector:
             reserved = 18
             return max(8, min(25, h - reserved))
 
-        _multi_branch_cache: dict[Path, bool] = {}
+        # State cannot change mid-session; collect migrated paths once.
+        from .state import StateManager
+
+        _moved_paths = {e.pool_path for e in StateManager(self.pool).all()}
 
         def _on_multiple_branches(acc) -> bool:
-            # Memoized: branch status cannot change mid-session.
-            cached = _multi_branch_cache.get(acc.path)
-            if cached is not None:
-                return cached
-            from .pool import PoolContext
-            state = PoolContext(self.pool).state
-            rel = self._paths.rel(acc.path)
-            result = any(e.pool_path == rel for e in state.all())
-            _multi_branch_cache[acc.path] = result
-            return result
+            return self._paths.rel(acc.path) in _moved_paths
 
         # Stat each path once per session; dimergio never rewrites or moves these files.
         _size_cache: dict[Path, int] = {}

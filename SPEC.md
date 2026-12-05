@@ -840,13 +840,15 @@ and nothing else.
 └── POOL.yaml        # accumulated stats, written on clean exit
 ```
 
-### 9.2 State file format
+### 9.2 State file format (v2)
+
+Branches are identified by **absolute branch path**, never by basename
+(Section 4.4 labels are display-only):
 
 ```json
 {
-  "pool": "POOL",
-  "pool_mount": "/mnt/pool",
-  "created": "2026-05-30T14:00:00Z",
+  "version": 2,
+  "updated": "2026-05-30T14:30:00Z",
   "moved_files": [
     {
       "pool_path": "Data/textures/grass.dds",
@@ -867,6 +869,27 @@ and nothing else.
 - `true` = user confirmed program works
 - `false` = user reported problem (trigger undo)
 
+Load rules:
+
+- **v1** (no `version` field; branch fields are basenames): migrate each
+  entry only when its basename matches exactly one current branch, by
+  rewriting it to that branch's absolute path. Zero or multiple matches
+  keep the raw string as an *unresolved* entry — preserved verbatim on
+  save, never acted on.
+- **v2**: branch fields that are not absolute paths are unresolved.
+- **Corrupt** (unreadable or invalid JSON): the file is quarantined to
+  `state.<pool>.corrupt.<timestamp>.json` with a loud warning and loading
+  starts empty. The bad file is never overwritten.
+- **`version` > 2**: loading raises `StateVersionError` and the command
+  exits without saving — a newer dimergio may know fields this one would
+  drop.
+
+An entry is *resolved* when both branch strings exactly equal the path
+of a current pool branch. `status` prints unresolved branches;
+`cleanup` and `undo` report and skip unresolved entries. Removal and
+verification address entries by object, so two migrations of the same
+file cannot collide.
+
 ### 9.3 Crash behavior
 
 There is no crash checkpoint. Accumulated stats reach disk when the session
@@ -874,15 +897,20 @@ ends cleanly (the TUI quits, or a passive run finishes), so a kill or a crash
 loses that session's observations. Use the same pool and `--data` path on the
 next run to keep collecting.
 
-### 9.4 Undo
+### 9.4 Undo and cleanup safety
 
-`dimergio undo` reads the state file and, for each entry:
+Undo restores before it deletes, per entry:
 
-1. If `verified_working == false` or user requests undo:
-   - Rename original back: `_dimergio_grass.dds` → `grass.dds` (on source branch)
-   - Delete copy from target branch
-   - Clean up empty directories
-   - Remove entry from state (or mark `undone: true`)
+1. If the renamed original exists on the source branch, rename it back:
+   `_dimergio_grass.dds` → `grass.dds`.
+2. Only then delete the copy on the target branch and remove the entry.
+3. If the renamed original is **missing**, report it and stop: the copy
+   and the state entry are both left intact. Undo never deletes the last
+   remaining copy of a file.
+
+Cleanup marks an entry verified only after its renamed original was
+actually unlinked; an already-missing original is reported and the entry
+stays pending.
 
 ## 10. CLI Reference (cli.py)
 

@@ -11,9 +11,9 @@ from .model import fmt_bytes, speed_color
 from .mover import execute_move_plan
 from .pool import (
     MountTable,
-    PoolContext,
     PoolPaths,
     find_pool_for_cwd,
+    require_pool,
 )
 from .state import StateManager
 from .setup import run_setup
@@ -49,8 +49,7 @@ def _get_default_pool() -> str | None:
 
 
 def cmd_watch(args: argparse.Namespace) -> None:
-    ctx = PoolContext(args.pool)
-    pool = ctx.pool
+    pool = require_pool(args.pool)
 
     data_path = _resolve_data_path(args.data, pool)
     if not data_path.exists():
@@ -136,16 +135,24 @@ def cmd_watch(args: argparse.Namespace) -> None:
             save_stats(pool, merged)
 
 
+def _branch_path(pool, value: str) -> Path | None:
+    """Exact branch path for a persisted branch string; None when unresolved."""
+    for b in pool.branches:
+        if str(b.path) == value:
+            return b.path
+    return None
+
+
 def cmd_status(args: argparse.Namespace) -> None:
-    ctx = PoolContext(args.pool)
-    state = ctx.state
+    pool = require_pool(args.pool)
+    state = StateManager(pool)
     entries = state.all()
 
     if not entries:
-        print(f"No migrations recorded for pool '{ctx.name}'.")
+        print(f"No migrations recorded for pool '{pool.name}'.")
         return
 
-    print(f"\n=== dimergio status \u2014 pool: {ctx.name} ===\n")
+    print(f"\n=== dimergio status \u2014 pool: {pool.name} ===\n")
     from rich.console import Console
     from rich.table import Table
 
@@ -156,7 +163,9 @@ def cmd_status(args: argparse.Namespace) -> None:
     table.add_column("Size", justify="right", width=10, no_wrap=True)
 
     for e in entries:
-        if e.verified_working is True:
+        if _branch_path(pool, e.source_branch) is None or _branch_path(pool, e.target_branch) is None:
+            status, sc = "unresolved", "red"
+        elif e.verified_working is True:
             status, sc = "verified", "green"
         elif e.verified_working is False:
             status, sc = "problem", "red"
@@ -173,19 +182,19 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 
 def cmd_cleanup(args: argparse.Namespace) -> None:
-    ctx = PoolContext(args.pool)
-    state = ctx.state
-    days = args.days if args.days is not None else load_config().get("cleanup_days", 7)
+    pool = require_pool(args.pool)
+    state = StateManager(pool)
+    days = args.days if args.days is not None else load_config().get("cleanup_days", 14)
     entries = state.unverified(older_than_days=days)
 
     if not entries:
-        print(f"No unverified migrations older than {days} days for pool '{ctx.name}'.")
+        print(f"No unverified migrations older than {days} days for pool '{pool.name}'.")
         return
 
-    print(f"\n=== dimergio cleanup \u2014 pool: {ctx.name} ===\n")
+    print(f"\n=== dimergio cleanup — pool: {pool.name} ===\n")
     for e in entries:
         print(f"File: {e.pool_path}")
-        print(f"  Orig: {e.source_branch} / {e.original_basename}  \u2192  {e.target_branch}")
+        print(f"  Orig: {e.source_branch} / {e.original_basename}  →  {e.target_branch}")
         print(f"  Moved: {e.moved_at[:19]}")
 
         if args.all:
@@ -194,38 +203,37 @@ def cmd_cleanup(args: argparse.Namespace) -> None:
             ans = input("  Does your program still work? [Y/n/skip]: ").strip().lower()
 
         if ans in ("", "y", "yes"):
-            branch_path = ctx.branch_path(e.source_branch)
-            if branch_path:
+            branch_path = _branch_path(pool, e.source_branch)
+            if branch_path is None:
+                print(f"  Unresolved source branch '{e.source_branch}' — skipping.")
+            else:
                 orig_file = branch_path / e.pool_path
                 renamed = orig_file.parent / e.renamed_basename
                 if renamed.exists():
                     renamed.unlink()
-                    state.mark_verified(e.pool_path, True)
+                    state.mark_verified(e, True)
                     print(f"  Deleted original: {renamed}")
                 else:
-                    print(f"  Original not found (already deleted?): {renamed}")
-                    state.mark_verified(e.pool_path, True)
-            else:
-                print(f"  Could not locate source branch '{e.source_branch}'")
+                    print(f"  Original not found (already deleted?): {renamed} — left pending")
         elif ans == "n":
-            state.mark_verified(e.pool_path, False)
-            _undo_one(ctx, e, state)
+            state.mark_verified(e, False)
+            _undo_one(pool, e, state)
         else:
             print("  Skipped.")
         print()
 
 
 def cmd_undo(args: argparse.Namespace) -> None:
-    ctx = PoolContext(args.pool)
-    state = ctx.state
+    pool = require_pool(args.pool)
+    state = StateManager(pool)
     entries = state.all()
 
     if not entries:
-        print(f"No migrations to undo for pool '{ctx.name}'.")
+        print(f"No migrations to undo for pool '{pool.name}'.")
         return
 
     if not args.all:
-        print(f"\n=== dimergio undo \u2014 pool: {ctx.name} ===\n")
+        print(f"\n=== dimergio undo \u2014 pool: {pool.name} ===\n")
         for i, e in enumerate(entries, 1):
             print(f"  {i}. {e.pool_path}  (\u2192 {e.target_branch})")
         print()
@@ -243,7 +251,7 @@ def cmd_undo(args: argparse.Namespace) -> None:
         to_undo = list(entries)
 
     for e in to_undo:
-        _undo_one(ctx, e, state)
+        _undo_one(pool, e, state)
 
 
 def _parse_log(log_path: Path, pool, data_path: Path) -> dict:
@@ -289,26 +297,29 @@ def _parse_log(log_path: Path, pool, data_path: Path) -> dict:
     return accumulators
 
 
-def _undo_one(ctx: PoolContext, entry, state: StateManager) -> None:
-    branch_path = ctx.branch_path(entry.source_branch)
-    fast_path = ctx.branch_path(entry.target_branch)
-    if not branch_path or not fast_path:
-        print(f"  Error: cannot resolve branch paths for '{entry.pool_path}'")
+def _undo_one(pool, entry, state: StateManager) -> None:
+    source_path = _branch_path(pool, entry.source_branch)
+    target_path = _branch_path(pool, entry.target_branch)
+    if source_path is None or target_path is None:
+        print(f"  Error: unresolved branch for '{entry.pool_path}' "
+              f"(source={entry.source_branch!r}, target={entry.target_branch!r}) — skipping")
         return
 
     rel = Path(entry.pool_path)
-    renamed = branch_path / rel.parent / entry.renamed_basename
-    copy = fast_path / rel
+    renamed = source_path / rel.parent / entry.renamed_basename
+    copy = target_path / rel
+
+    if not renamed.exists():
+        # Never delete the last remaining copy: leave copy and entry intact.
+        print(f"  Original not found: {renamed} — copy and state left intact")
+        return
 
     try:
-        if renamed.exists():
-            renamed.rename(branch_path / rel)
-            print(f"  Restored original: {entry.source_branch}/{entry.pool_path}")
-        else:
-            print(f"  Original not found: {renamed}")
+        renamed.rename(source_path / rel)
     except OSError as e:
         print(f"  Error restoring: {e}")
         return
+    print(f"  Restored original: {entry.source_branch}/{entry.pool_path}")
 
     try:
         if copy.exists():
@@ -316,15 +327,9 @@ def _undo_one(ctx: PoolContext, entry, state: StateManager) -> None:
             print(f"  Removed copy from: {entry.target_branch}/{entry.pool_path}")
     except OSError as e:
         print(f"  Error removing copy: {e}")
+        return
 
-    state.remove(entry.pool_path)
-
-
-def _branch_speed_class(pool, label: str) -> str:
-    for b in pool.branches:
-        if b.path.name == label or str(b.path) == label:
-            return b.speed_class
-    return "hdd"
+    state.remove(entry)
 
 
 def _print_results(summary, pool) -> tuple[int, list[str]]:
@@ -344,20 +349,23 @@ def _print_results(summary, pool) -> tuple[int, list[str]]:
     table.add_column("FILE", ratio=1, no_wrap=True)
     table.add_column("COPIED", justify="right", width=10, no_wrap=True)
 
+    labels = pool.labels()
     for i, op in enumerate(operations, 1):
-        sc = speed_color(_branch_speed_class(pool, op["src"]))
-        dc = speed_color(_branch_speed_class(pool, op["dst"]))
+        src_branch = pool.branches[op["src_idx"]]
+        dst_branch = pool.branches[op["dst_idx"]]
+        sc = speed_color(src_branch.speed_class)
+        dc = speed_color(dst_branch.speed_class)
         if op["ok"]:
             table.add_row(
                 str(i),
-                f"[{sc}]{op['src']}[/{sc}]",
-                f"[{dc}]{op['dst']}[/{dc}]",
+                f"[{sc}]{labels[op['src_idx']]}[/{sc}]",
+                f"[{dc}]{labels[op['dst_idx']]}[/{dc}]",
                 op["pool_path"],
                 fmt_bytes(op["bytes"]),
             )
             moved_paths.append(op["pool_path"])
         else:
-            table.add_row(str(i), op["src"], op["dst"], f"[red]{op['pool_path']}[/red]", "[red]FAILED[/red]")
+            table.add_row(str(i), labels[op["src_idx"]], labels[op["dst_idx"]], f"[red]{op['pool_path']}[/red]", "[red]FAILED[/red]")
 
     console.print(table)
     unit = "GB" if total_bytes > 10 * (1 << 30) else "MB"
@@ -369,8 +377,7 @@ def _note_free_originals(pool, moved_paths: list[str]) -> None:
     """Point at the command that verifies and frees the renamed originals."""
     if not moved_paths:
         return
-    ctx = PoolContext(pool)
-    state = ctx.state
+    state = StateManager(pool)
     entries = {e.pool_path: e for e in state.all()}
     if not entries:
         return
@@ -381,7 +388,7 @@ def _note_free_originals(pool, moved_paths: list[str]) -> None:
         e = entries.get(pool_path)
         if e is None:
             continue
-        branch_path = ctx.branch_path(e.source_branch)
+        branch_path = _branch_path(pool, e.source_branch)
         if not branch_path:
             continue
         renamed = branch_path / Path(e.pool_path).parent / e.renamed_basename
@@ -396,7 +403,7 @@ def _note_free_originals(pool, moved_paths: list[str]) -> None:
         return
 
     print(f"\n{len(to_free)} redundant original file(s) ({fmt_bytes(total)}) kept on the source branch.")
-    print(f"To verify & free them, run 'dimergio cleanup --pool {ctx.mount} -d'; 'dimergio undo' reverts.")
+    print(f"To verify & free them, run 'dimergio cleanup --pool {pool.mount} -d'; 'dimergio undo' reverts.")
 
 
 def cmd_setup(args: argparse.Namespace) -> None:

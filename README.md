@@ -364,8 +364,13 @@ Missing keys are filled from defaults — you only need to list overrides.
 
 ## State & Persistence
 
-- **State file:** `state.<pool>.json` under `state_dir`, a list of every
-  migration with source, target, timestamps, and verification status.
+- **State file:** `state.<pool>.json` under `state_dir` (format v2), a
+  list of every migration with source and target branch **paths**,
+  timestamps, and verification status. Version-1 files (branch basenames)
+  migrate on load when a basename matches exactly one current branch;
+  anything else stays unresolved and is never acted on. A corrupt file is
+  quarantined to `state.<pool>.corrupt.<timestamp>.json`, never
+  overwritten; a future format version is refused rather than saved over.
 - **Stats:** `<POOL>.yaml` under `state_dir`, written when a session ends
   cleanly and merged into the next session on load.
 - Both use atomic writes (write to `.tmp`, then `rename`).
