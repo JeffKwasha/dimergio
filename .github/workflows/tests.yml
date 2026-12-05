@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: git config core.hooksPath .githooks
-      - run: uv run --python ${{ matrix.python }} --with pytest pytest -q
+      - run: uv run --locked --python ${{ matrix.python }} --with pytest pytest -q
 
   lint:
     runs-on: ubuntu-latest
