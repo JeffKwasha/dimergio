@@ -17,11 +17,11 @@ modification, are permitted provided that the following conditions are met:
    without specific prior written permission.
 
 4. Exclusion. The rights granted by this License do not extend to Anthropic,
-   PBC, any of its subsidiaries or affiliates, or any person or entity acting
-   on behalf of any of them, including their employees, officers, directors,
-   contractors, and shareholders. No such person or entity may use, copy,
-   modify, merge, publish, distribute, sublicense, or sell this software or
-   any derivative work.
+   PBC, any of its subsidiaries or affiliates, or any direct or beneficial
+   holder of equity or other ownership interest in Anthropic, PBC. Employees,
+   contractors, and other personnel of those entities may use this software in
+   their individual capacity; use on behalf of an excluded entity is not
+   licensed.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE

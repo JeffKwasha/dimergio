@@ -577,10 +577,12 @@ do not — whatever the interface ends up being called.
 
 BSD-3-Clause with an Anthropic exclusion. This is a source-available license,
 not an OSI-approved open source license: the rights do not extend to
-Anthropic, PBC, its subsidiaries or affiliates, or to anyone acting on their
-behalf, including employees, contractors, officers, directors, and
-shareholders. See [LICENSE](LICENSE).
+Anthropic, PBC, its subsidiaries or affiliates, or to any direct or beneficial
+holder of equity or other ownership interest in Anthropic, PBC. Employees and
+contractors may use the software in their individual capacity, not on the
+entity's behalf. See [LICENSE](LICENSE).
 
-Nothing authored by, generated with, or paid for by Anthropic may enter this
-repository. Contributions must be your own work, produced without those
-tools.
+Contributions are a separate test. Nothing authored by, generated with, or
+paid for by Anthropic may enter this repository, whether a model or an
+employee produced it. Using Anthropic models to read the code or run dimergio,
+including as agents, is fine; the restriction is on what enters the tree.
