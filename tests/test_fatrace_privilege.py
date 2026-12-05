@@ -22,19 +22,9 @@ import pytest
 from dimergio import collector
 from dimergio.cli import build_parser
 from dimergio.collector import Collector
-from dimergio.model import Branch, Pool
+from tests.conftest import make_collector as _collector
 
 FATRACE = "/opt/bin/fatrace"
-
-
-def _collector(tmp_path: Path, **kw) -> Collector:
-    pool = Pool(
-        mount=tmp_path / "pool",
-        name="TEST",
-        branches=[Branch(path=tmp_path / "a", device="dm-0", rotational=True)],
-    )
-    kw.setdefault("no_interactive", True)
-    return Collector(pool=pool, data_path=tmp_path / "pool", **kw)
 
 
 def _fake_proc(*, exit_code=None, stderr_lines=()):

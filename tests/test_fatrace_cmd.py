@@ -11,17 +11,7 @@ tty can never be answered.
 from pathlib import Path
 from unittest import mock
 
-from dimergio.collector import Collector
-from dimergio.model import Branch, Pool
-
-
-def _collector(tmp_path: Path, **kw) -> Collector:
-    pool = Pool(
-        mount=tmp_path / "pool",
-        name="TEST",
-        branches=[Branch(path=tmp_path / "a", device="dm-0", rotational=True)],
-    )
-    return Collector(pool=pool, data_path=tmp_path / "pool", **kw)
+from tests.conftest import make_collector as _collector
 
 
 def test_fatrace_uses_double_timestamp_for_epoch_seconds(tmp_path):
