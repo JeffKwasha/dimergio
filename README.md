@@ -65,8 +65,9 @@ It copies the fatrace binary into the package's `bin/`, builds `dimergio-mmap`
 from the packaged `bpf/` sources when they are present (`--rebuild` forces it),
 and applies both capability sets with a single `sudo -n` call. If sudo is not
 already cached it prints the one `sudo sh -c '...'` line to run instead; it
-never prompts. Re-running it is safe, and everything it writes stays inside
-the package's `bin/`.
+never prompts. Re-running it is safe. The binaries land in the package's
+`bin/`; the tracer's build artifacts stay in the package's `bpf/`, so a
+non-editable tool uninstall removes both with the package.
 
 The optional mmap tracer is built from source. Skip it if you only need
 fatrace reads; dimergio runs without it. The wheel ships the tracer's `bpf/`

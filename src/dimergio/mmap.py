@@ -210,7 +210,8 @@ class MmapWatcher:
 
     def _start_tracer(self) -> bool:
         assert self._binary is not None
-        cmd = [self._binary, "--interval-ms", str(self._interval_ms)]
+        cmd = [self._binary, "--interval-ms", str(self._interval_ms),
+               "--owner-pid", str(os.getpid())]
         if self._use_sudo and os.geteuid() != 0:
             # The tracer runs under sudo while the TUI owns the terminal: an
             # interactive prompt would restore termios over the TUI's raw mode
@@ -264,6 +265,11 @@ class MmapWatcher:
                 self._stderr_tail.append(line)
                 if "attached" in line:
                     logger.info("mmap tracer: %s", line)
+                elif "failed to enable pid" in line:
+                    self.last_error = line
+                    logger.warning("%s", line)
+                    if self._on_failure is not None:
+                        self._on_failure(line)
         except (OSError, ValueError):
             pass
 

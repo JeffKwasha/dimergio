@@ -244,8 +244,23 @@ def test_tracer_sudo_runs_passwordless_and_detached(monkeypatch):
     monkeypatch.setattr(mm.subprocess, "Popen", popen)
     w = MmapWatcher(path_ok=lambda p: True, binary="/fake", use_sudo=True)
     assert w.enable(101, lambda *a: None) is True
-    assert popen.call_args.args[0] == ["sudo", "/fake", "--interval-ms", "10"]
+    assert popen.call_args.args[0] == [
+        "sudo", "/fake", "--interval-ms", "10", "--owner-pid", str(os.getpid())
+    ]
     assert popen.call_args.kwargs.get("start_new_session") is True
+
+
+def test_tracer_enable_failure_reaches_last_error():
+    seen = []
+    w = MmapWatcher(path_ok=lambda p: True, binary="/fake", on_failure=seen.append)
+    proc = SimpleNamespace(
+        stderr=io.BytesIO(b"mmap_tracer: failed to enable pid 42: Invalid argument\n")
+    )
+
+    w._drain_stderr(proc)
+
+    assert "failed to enable pid 42" in (w.last_error or "")
+    assert seen and "failed to enable pid 42" in seen[0]
 
 
 def test_parser_no_args_exposes_mmap_pid():

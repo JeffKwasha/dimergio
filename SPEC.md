@@ -817,9 +817,10 @@ Commands:
 staleness check passes), builds `dimergio-mmap` from the package's `bpf/`
 sources when they are present (`--rebuild` forces it), and applies both
 capability sets in one `sudo -n` call. When sudo is not cached it prints the
-single `sudo sh -c '...'` line instead of prompting. It is idempotent and
-writes only inside the package's `bin/`, so a non-editable tool uninstall
-removes the helpers with the package.
+single `sudo sh -c '...'` line instead of prompting. It is idempotent.
+Binaries go to the package's `bin/` and tracer build artifacts stay in the
+package's `bpf/`, so a non-editable tool uninstall removes both with the
+package.
 
 ### 10.1 `dimergio watch`
 

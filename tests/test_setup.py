@@ -141,6 +141,50 @@ def test_apply_caps_prints_command_when_sudo_is_not_cached(tmp_path, monkeypatch
     assert "cap_bpf,cap_perfmon+ep" in out
 
 
+def test_apply_caps_reports_missing_sudo(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
+
+    def no_sudo(cmd, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "sudo")
+
+    monkeypatch.setattr(setup.subprocess, "run", no_sudo)
+
+    assert setup.apply_caps(tmp_path / "fatrace", tmp_path / "tracer") is False
+    captured = capsys.readouterr()
+    assert "could not run sudo" in captured.err
+    assert "sudo sh -c" in captured.out
+
+
+def _stub_run_setup(monkeypatch, tmp_path, caps):
+    monkeypatch.setattr(setup, "package_bin", lambda: tmp_path)
+    monkeypatch.setattr(setup, "package_bpf", lambda: tmp_path / "bpf")
+    monkeypatch.setattr(setup, "install_fatrace", lambda d: tmp_path / "fatrace")
+    monkeypatch.setattr(setup, "install_mmap", lambda d, b, rebuild=False: tmp_path / "tracer")
+    monkeypatch.setattr(setup, "apply_caps", lambda f, t: caps)
+
+
+def test_run_setup_fails_when_caps_are_not_applied(tmp_path, monkeypatch):
+    _stub_run_setup(monkeypatch, tmp_path, False)
+    assert setup.run_setup() == 1
+
+
+def test_run_setup_succeeds_when_caps_are_applied(tmp_path, monkeypatch):
+    _stub_run_setup(monkeypatch, tmp_path, True)
+    assert setup.run_setup() == 0
+
+
+def test_run_setup_fails_when_the_tracer_build_fails(tmp_path, monkeypatch):
+    bpf = tmp_path / "bpf"
+    bpf.mkdir()
+    (bpf / "Makefile").write_text("install:\n\tfalse\n")
+    monkeypatch.setattr(setup, "package_bin", lambda: tmp_path)
+    monkeypatch.setattr(setup, "package_bpf", lambda: bpf)
+    monkeypatch.setattr(setup, "install_fatrace", lambda d: tmp_path / "fatrace")
+    monkeypatch.setattr(setup, "install_mmap", lambda d, b, rebuild=False: None)
+    monkeypatch.setattr(setup, "apply_caps", lambda f, t: True)
+    assert setup.run_setup() == 1
+
+
 def test_parser_exposes_setup():
     from dimergio.cli import build_parser
 
