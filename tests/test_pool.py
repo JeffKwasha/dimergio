@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from dimergio import pool as pool_mod
-from dimergio.model import Branch
-from dimergio.pool import Mount, MountTable, parse_branch_spec
+from dimergio.model import Branch, Pool
+from dimergio.pool import Mount, MountTable, PoolPaths, parse_branch_spec
 
 
 def _mount(source, mountpoint, fstype="btrfs", subvol=""):
@@ -280,3 +280,31 @@ def test_mover_allows_nc_target(tmp_path):
 
     assert succeeded == 1
     assert failed == 0
+
+
+def test_tracked_maps_direct_branch_path(tmp_path):
+    # A non-btrfs branch (subdirectory of its mount) reports paths under
+    # the branch itself; tracked() must map them into pool space.
+    n128_ai, = _dirs(tmp_path, "n128/ai")
+    (n128_ai / "models").mkdir()
+    target = n128_ai / "models" / "x.gguf"
+    target.write_bytes(b"x")
+    pool_mount = tmp_path / "pool"
+    pool_mount.mkdir(exist_ok=True)
+    pool = Pool(mount=pool_mount, name="T", branches=[_branch(n128_ai, "NC")])
+    paths = PoolPaths(pool, MountTable([]), pool_mount)
+
+    assert paths.tracked(target) == pool_mount / "models" / "x.gguf"
+    assert paths.branch(pool_mount / "models" / "x.gguf") == 0
+
+
+def test_branch_prefers_deepest_nested_branch(tmp_path):
+    outer, inner = _dirs(tmp_path, "outer", "outer/inner")
+    (inner / "data.bin").write_bytes(b"x")
+    pool_mount = tmp_path / "pool"
+    pool_mount.mkdir(exist_ok=True)
+    pool = Pool(mount=pool_mount, name="T", branches=[_branch(outer), _branch(inner)])
+    paths = PoolPaths(pool, MountTable([]), pool_mount)
+
+    assert paths.canonical(inner / "data.bin") == pool_mount / "data.bin"
+    assert paths.branch(pool_mount / "data.bin") == 1

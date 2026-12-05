@@ -10,12 +10,10 @@ from .config import load as load_config
 from .model import fmt_bytes, speed_color
 from .mover import execute_move_plan
 from .pool import (
-    PoolContext,
     MountTable,
-    branch_holding,
+    PoolContext,
+    PoolPaths,
     find_pool_for_cwd,
-    resolve_tracked,
-    volume_mounts,
 )
 from .state import StateManager
 from .setup import run_setup
@@ -254,7 +252,7 @@ def _parse_log(log_path: Path, pool, data_path: Path) -> dict:
     import os as _os
 
     my_uid = _os.getuid()
-    mounts = volume_mounts(pool, MountTable.read())
+    paths = PoolPaths(pool, MountTable.read(), data_path)
     accumulators: dict[Path, FileAccumulator] = {}
 
     with open(log_path) as f:
@@ -270,13 +268,13 @@ def _parse_log(log_path: Path, pool, data_path: Path) -> dict:
             if int(m.group("uid")) != my_uid:
                 continue
             try:
-                file_path = resolve_tracked(pool, Path(m.group("path")), data_path, mounts)
+                file_path = paths.tracked(Path(m.group("path")))
             except (OSError, ValueError):
                 continue
             if file_path is None:
                 continue
 
-            branch_idx = branch_holding(pool, file_path)
+            branch_idx = paths.branch(file_path)
             if branch_idx is None:
                 continue
 

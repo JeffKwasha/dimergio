@@ -25,12 +25,8 @@ from .model import (
 from .mmap import proc_comm
 from .pool import (
     MountTable,
-    branch_holding,
-    canonical_pool_path,
+    PoolPaths,
     io_domains,
-    pool_rel,
-    resolve_tracked,
-    volume_mounts,
 )
 from .tui_keys import Keys, apply_nav, read_key, terminfo_keymap
 
@@ -292,7 +288,6 @@ class Collector:
         self._pid_stats: dict[int, PidStat] = {}
         self._my_uid = os.getuid()
         self._stop_flag = threading.Event()
-        self._branch_for_path: dict[Path, int | None] = {}
         self._no_interactive = no_interactive
         self._written_paths: set[Path] = set()
         self._verbose = verbose
@@ -308,10 +303,9 @@ class Collector:
         self._sampler: IOWaitSampler | None = None
         self.symlink_depth = symlink_depth
         self._mounts = MountTable.read()
-        self._volume_mounts = volume_mounts(pool, self._mounts)
-        # Per-session caches: paths cannot change location while we run.
-        self._resolved_paths: dict[Path, Path | None] = {}
+        self._paths = PoolPaths(pool, self._mounts, self.data_path)
         self._symlink_map: dict[Path, str] = self._build_symlink_map()
+        self._paths.extra_targets = self._symlink_map
         from .mmap import MmapWatcher
 
         self._mmap_notice: str | None = None
@@ -365,7 +359,7 @@ class Collector:
         return result
 
     def _canonicalize(self, path: Path) -> Path | None:
-        return canonical_pool_path(self.pool, path, self._resolved_paths)
+        return self._paths.canonical(path)
 
     def _display_name_for(self, path: Path) -> str:
         target = self._canonicalize(path)
@@ -373,7 +367,7 @@ class Collector:
             link = self._symlink_map.get(target)
             if link is not None:
                 return link
-        return pool_rel(path, self.pool.mount)
+        return self._paths.rel(path)
 
     def _ensure_pid_stat(self, pid: int, process_name: str, ts: float) -> PidStat:
         try:
@@ -709,7 +703,7 @@ class Collector:
                 return cached
             from .pool import PoolContext
             state = PoolContext(self.pool).state
-            rel = pool_rel(acc.path, self.pool.mount)
+            rel = self._paths.rel(acc.path)
             result = any(e.pool_path == rel for e in state.all())
             _multi_branch_cache[acc.path] = result
             return result
@@ -1300,13 +1294,7 @@ class Collector:
             termios.tcsetattr(_fd, termios.TCSADRAIN, _old_term)
 
     def _resolve_tracked_path(self, path: Path) -> Path | None:
-        return resolve_tracked(
-            self.pool,
-            path,
-            self.data_path,
-            self._volume_mounts,
-            extra_targets=self._symlink_map,
-        )
+        return self._paths.tracked(path)
 
     def _parse_line(self, line: str) -> ReadEvent | None:
         m = _LINE_RE.match(line)
@@ -1442,4 +1430,4 @@ class Collector:
         self._mmap_notice = reason
 
     def _resolve_branch(self, path: Path) -> int | None:
-        return branch_holding(self.pool, path, self._branch_for_path)
+        return self._paths.branch(path)

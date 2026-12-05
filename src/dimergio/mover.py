@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .model import MoveEntry, MovePlan, Pool, fmt_bytes
-from .pool import PoolContext, canonical_pool_path
+from .pool import MountTable, PoolContext, PoolPaths
 from .state import StateManager
 
 
@@ -14,7 +14,7 @@ class VerifyError(OSError):
     """SHA256 verification of a copied file failed."""
 
 
-def _resolve_source(pool: Pool, src_branch, rel: Path) -> tuple[Path, Path]:
+def _resolve_source(pool: Pool, src_branch, rel: Path, paths: PoolPaths) -> tuple[Path, Path]:
     """Return (real source path, canonical rel path) for a move.
 
     Offline/preloaded data may hold symlink paths, but a symlink itself is
@@ -23,7 +23,7 @@ def _resolve_source(pool: Pool, src_branch, rel: Path) -> tuple[Path, Path]:
     src_path = src_branch.path / rel
     if not src_path.is_symlink() and src_path.exists():
         return src_path, rel
-    canonical = canonical_pool_path(pool, src_path)
+    canonical = paths.canonical(src_path)
     if canonical is None:
         return src_path, rel
     return src_path.resolve(), canonical.relative_to(pool.mount)
@@ -38,6 +38,7 @@ def execute_move_plan(
 ) -> tuple[int, int, list[str], list[dict], int]:
     state = PoolContext(pool).state
     labels = pool.labels()
+    paths = PoolPaths(pool, MountTable.read(), pool.mount)
     total = len(plans)
     succeeded = 0
     failed: list[str] = []
@@ -69,7 +70,7 @@ def execute_move_plan(
             continue
 
         # Resolve symlinks to the real file; live sessions track canonical paths.
-        src_path, canonical_rel = _resolve_source(pool, src_branch, rel)
+        src_path, canonical_rel = _resolve_source(pool, src_branch, rel, paths)
         dst_path = dst_branch.path / canonical_rel
 
         if not src_path.exists():

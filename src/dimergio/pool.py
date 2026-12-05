@@ -185,109 +185,121 @@ def io_domains(branches: list[Branch], mounts: MountTable) -> tuple[list[list[st
     return domains, branch_to_domain
 
 
-def volume_mounts(pool: Pool, mounts: MountTable) -> list[tuple[Path, Path]]:
-    """Correlate each branch's subvolume with its parent btrfs volume mount.
+class PoolPaths:
+    """One owner of pool-space path identity for a pool and data path.
 
-    fatrace reports through the volume mount, the pool through the subvolume
-    mount; returns [(vol_root, subvol_rel)].
+    All comparisons resolve both sides first; branches are matched
+    deepest-first so a branch nested inside another wins. Results are
+    cached per session — paths cannot change location while we run.
     """
-    return mounts.volume_roots(pool.branches)
 
+    def __init__(
+        self,
+        pool: Pool,
+        mounts: MountTable,
+        data_path: Path,
+        extra_targets: Container[Path] = (),
+    ):
+        self.pool = pool
+        self.data_path = data_path
+        self.extra_targets = extra_targets
+        self._mount = pool.mount
+        self._mount_resolved = pool.mount.resolve()
+        self._data_resolved = data_path.resolve()
+        self._volume_roots = mounts.volume_roots(pool.branches)
+        self._branches = sorted(
+            ((i, b.path, b.path.resolve()) for i, b in enumerate(pool.branches)),
+            key=lambda t: len(t[2].parts),
+            reverse=True,
+        )
+        self._canonical_cache: dict[Path, Path | None] = {}
+        self._tracked_cache: dict[Path, Path | None] = {}
+        self._branch_cache: dict[Path, int | None] = {}
 
-def remap_volume_path(path: Path, mounts: list[tuple[Path, Path]], pool_mount: Path) -> Path | None:
-    for vol_root, subvol_rel in mounts:
-        rel = _rel(subvol_rel, Path("/"))
-        if rel is None:
-            continue
-        prefix = vol_root / rel
-        pool_rel_path = _rel(path, prefix)
-        if pool_rel_path is not None:
-            return pool_mount / pool_rel_path
-    return None
+    def canonical(self, path: Path) -> Path | None:
+        """Real file's pool-space location; None when it escapes the pool."""
+        if path in self._canonical_cache:
+            return self._canonical_cache[path]
+        try:
+            real = path.resolve()
+        except OSError:
+            real = path
+        result: Path | None = None
+        if _is_under(real, self._mount_resolved):
+            result = real
+        else:
+            for _, _, branch_resolved in self._branches:
+                rel = _rel(real, branch_resolved)
+                if rel is not None:
+                    result = self._mount_resolved / rel
+                    break
+        self._canonical_cache[path] = result
+        return result
 
+    def tracked(self, path: Path) -> Path | None:
+        """Map an observed path to its tracked pool-space canonical path."""
+        if path not in self._tracked_cache:
+            self._tracked_cache[path] = self._tracked(path)
+        return self._tracked_cache[path]
 
-def canonical_pool_path(pool: Pool, path: Path, cache: dict[Path, Path | None] | None = None) -> Path | None:
-    """Real file's pool-space location: symlinks resolved, branch paths mapped
-    back to the pool equivalent, None when the path escapes the pool.
-    """
-    if cache is not None and path in cache:
-        return cache[path]
+    def _tracked(self, path: Path) -> Path | None:
+        if _is_under(path, self.data_path) or _is_under(path.resolve(), self._data_resolved):
+            return self.canonical(path)
 
-    try:
-        real = path.resolve()
-    except OSError:
-        real = path
+        source = self._remap_volume(path)
+        if source is None:
+            if _is_under(path, self._mount) or _is_under(path, self._mount_resolved):
+                source = path
+            else:
+                # A path arriving directly under a branch (non-btrfs
+                # branches report this way) canonicalizes by branch prefix.
+                source = self.canonical(path)
+                if source is None:
+                    return None
 
-    result: Path | None = None
-    if _is_under(real, pool.mount):
-        result = real
-    else:
-        for branch in pool.branches:
-            rel = _rel(real, branch.path)
-            if rel is not None:
-                result = pool.mount / rel
-                break
-
-    if cache is not None:
-        cache[path] = result
-    return result
-
-
-def resolve_tracked(
-    pool: Pool,
-    path: Path,
-    data_path: Path,
-    mounts: list[tuple[Path, Path]] = (),
-    extra_targets: Container[Path] = (),
-) -> Path | None:
-    """Map an observed path to its tracked pool-space canonical path.
-
-    Paths under ``data_path`` are tracked whatever they resolve to; paths
-    reported elsewhere are remapped from the volume mount and accepted only
-    when they land under ``data_path`` or in ``extra_targets``.
-    """
-    if _is_under(path, data_path):
-        return canonical_pool_path(pool, path)
-
-    source = remap_volume_path(path, mounts, pool.mount) if mounts else None
-    if source is None:
-        if not _is_under(path, pool.mount):
+        canonical = self.canonical(source)
+        if canonical is None:
             return None
-        source = path
-
-    canonical = canonical_pool_path(pool, source)
-    if canonical is None:
+        if (
+            _is_under(canonical, self.data_path)
+            or _is_under(canonical, self._data_resolved)
+            or canonical in self.extra_targets
+        ):
+            return canonical
         return None
-    if _is_under(canonical, data_path) or canonical in extra_targets:
-        return canonical
-    return None
 
+    def _remap_volume(self, path: Path) -> Path | None:
+        for vol_root, sub_rel in self._volume_roots:
+            rel = _rel(path, vol_root / sub_rel)
+            if rel is not None:
+                return self._mount / rel
+        return None
 
-def branch_holding(pool: Pool, path: Path, cache: dict[Path, int | None] | None = None) -> int | None:
-    """Branch index holding ``path``, or None when no branch really does.
+    def branch(self, path: Path) -> int | None:
+        """Branch index holding a pool-space path; never guesses."""
+        if path not in self._branch_cache:
+            self._branch_cache[path] = self._branch(path)
+        return self._branch_cache[path]
 
-    Symlink/mergerfs artifact paths have no real location; callers drop them
-    rather than blaming the wrong device.
-    """
-    if cache is not None and path in cache:
-        return cache[path]
+    def _branch(self, path: Path) -> int | None:
+        rel = self._pool_rel_path(path)
+        if rel is None:
+            return None
+        for idx, branch_path, _ in self._branches:
+            if (branch_path / rel).exists():
+                return idx
+        return None
 
-    idx: int | None = None
-    rel = _rel(path, pool.mount)
-    if rel is not None:
-        for i, branch in enumerate(pool.branches):
-            if (branch.path / rel).exists():
-                idx = i
-                break
+    def rel(self, path: Path) -> str:
+        rel = self._pool_rel_path(path)
+        return str(rel) if rel is not None else path.name
 
-    if cache is not None:
-        cache[path] = idx
-    return idx
-
-
-def pool_rel(path: Path, mount: Path) -> str:
-    rel = _rel(path, mount)
-    return str(rel) if rel is not None else path.name
+    def _pool_rel_path(self, path: Path) -> Path | None:
+        return (
+            _rel(path, self._mount)
+            or _rel(path, self._mount_resolved)
+            or _rel(path.resolve(), self._mount_resolved)
+        )
 
 
 @dataclass(frozen=True, slots=True)

@@ -14,7 +14,7 @@ from pathlib import Path
 from dimergio.collector import Collector, IOWaitSampler
 from dimergio.model import Branch, Pool, ReadEvent
 from dimergio.mover import _resolve_source
-from dimergio.pool import remap_volume_path
+from dimergio.pool import Mount, MountTable, PoolPaths
 
 
 def _pool(root: Path) -> Pool:
@@ -166,11 +166,26 @@ def _huggingface_blob(root: Path) -> Path:
     return blob
 
 
-def test_remap_volume_path_uses_pool_mount(tmp_path):
-    mounts = [(tmp_path / "volroot", Path("/@/ai"))]
+def _volume_collector(tmp_path):
+    c = _subdir_collector(tmp_path)
+    table = MountTable([
+        Mount(source="/dev/dm-0", mountpoint=tmp_path / "r1", fstype="btrfs", subvol="/@/ai"),
+        Mount(source="/dev/dm-0", mountpoint=tmp_path / "volroot", fstype="btrfs", subvol="/"),
+    ])
+    c._paths = PoolPaths(c.pool, table, c.data_path, extra_targets=c._symlink_map)
+    return c
+
+
+def test_tracked_volume_path_uses_pool_mount(tmp_path):
+    pool = _subdir_pool(tmp_path)
+    table = MountTable([
+        Mount(source="/dev/dm-0", mountpoint=tmp_path / "r1", fstype="btrfs", subvol="/@/ai"),
+        Mount(source="/dev/dm-0", mountpoint=tmp_path / "volroot", fstype="btrfs", subvol="/"),
+    ])
+    paths = PoolPaths(pool, table, tmp_path / "pool")
 
     vol = tmp_path / "volroot" / "@" / "ai" / "huggingface" / "hub" / "f.bin"
-    assert remap_volume_path(vol, mounts, tmp_path / "pool") == (
+    assert paths.tracked(vol) == (
         tmp_path / "pool" / "huggingface" / "hub" / "f.bin"
     )
 
@@ -178,8 +193,7 @@ def test_remap_volume_path_uses_pool_mount(tmp_path):
 def test_resolve_tracked_symlink_escape_outside_data(tmp_path):
     """A file outside data_path but linked from it is tracked (HF-blob style)."""
     _huggingface_blob(tmp_path)
-    c = _subdir_collector(tmp_path)
-    c._volume_mounts = [(tmp_path / "volroot", Path("/@/ai"))]
+    c = _volume_collector(tmp_path)
 
     vol = tmp_path / "volroot" / "@" / "ai" / "huggingface" / "hub" / "models--x--GGUF" / "blobs" / "176a6a3f"
     canonical = c._resolve_tracked_path(vol)
@@ -191,8 +205,7 @@ def test_resolve_tracked_symlink_escape_outside_data(tmp_path):
 def test_resolve_tracked_unrelated_outside_data_dropped(tmp_path):
     """A volume-path read outside data_path and not linked from it is dropped."""
     (tmp_path / "r1" / "unrelated").mkdir(parents=True)
-    c = _subdir_collector(tmp_path)
-    c._volume_mounts = [(tmp_path / "volroot", Path("/@/ai"))]
+    c = _volume_collector(tmp_path)
 
     vol = tmp_path / "volroot" / "@" / "ai" / "unrelated" / "f.bin"
     assert c._resolve_tracked_path(vol) is None
@@ -260,14 +273,14 @@ def test_mover_resolve_source_symlink(tmp_path):
     (tmp_path / "branch_a" / "data").mkdir(parents=True)
     (tmp_path / "branch_a" / "data" / "link.bin").symlink_to(real)
 
-    src, rel = _resolve_source(pool, pool.branches[0], Path("data/link.bin"))
+    src, rel = _resolve_source(pool, pool.branches[0], Path("data/link.bin"), PoolPaths(pool, MountTable([]), pool.mount))
     assert src == real
     assert rel == Path("data/real.bin")
 
 
 def test_mover_resolve_source_missing_returns_unchanged(tmp_path):
     pool = _pool(tmp_path)
-    src, rel = _resolve_source(pool, pool.branches[0], Path("data/missing.bin"))
+    src, rel = _resolve_source(pool, pool.branches[0], Path("data/missing.bin"), PoolPaths(pool, MountTable([]), pool.mount))
     assert src == tmp_path / "branch_a" / "data" / "missing.bin"
     assert rel == Path("data/missing.bin")
 
@@ -277,49 +290,45 @@ def test_config_default_symlink_depth():
 
     assert DEFAULTS["symlink_depth"] == 3
 
-def test_canonical_pool_path_maps_branch_to_pool_space(tmp_path):
-    from dimergio.pool import canonical_pool_path
-
+def _paths(tmp_path):
     pool = _pool(tmp_path)
+    return pool, PoolPaths(pool, MountTable([]), pool.mount)
+
+
+def test_canonical_maps_branch_to_pool_space(tmp_path):
+    pool, paths = _paths(tmp_path)
     real = _real_file(tmp_path)
-    assert canonical_pool_path(pool, real) == tmp_path / "pool" / "data" / "real.bin"
-    assert canonical_pool_path(pool, tmp_path / "pool" / "data" / "real.bin") == (
+    assert paths.canonical(real) == tmp_path / "pool" / "data" / "real.bin"
+    assert paths.canonical(tmp_path / "pool" / "data" / "real.bin") == (
         tmp_path / "pool" / "data" / "real.bin"
     )
 
 
-def test_canonical_pool_path_rejects_outside_pool(tmp_path):
-    from dimergio.pool import canonical_pool_path
-
+def test_canonical_rejects_outside_pool(tmp_path):
+    _, paths = _paths(tmp_path)
     outside = tmp_path / "elsewhere.bin"
     outside.write_bytes(b"x")
-    assert canonical_pool_path(_pool(tmp_path), outside) is None
+    assert paths.canonical(outside) is None
 
 
-def test_canonical_pool_path_caches(tmp_path):
-    from dimergio.pool import canonical_pool_path
-
-    pool = _pool(tmp_path)
+def test_canonical_caches(tmp_path):
+    _, paths = _paths(tmp_path)
     real = _real_file(tmp_path)
-    cache: dict[Path, Path | None] = {}
-    canonical_pool_path(pool, real, cache)
-    assert cache == {real: tmp_path / "pool" / "data" / "real.bin"}
+    paths.canonical(real)
+    assert paths._canonical_cache == {real: tmp_path / "pool" / "data" / "real.bin"}
 
 
-def test_branch_holding_returns_index_or_none(tmp_path):
-    from dimergio.pool import branch_holding
-
-    pool = _pool(tmp_path)
+def test_branch_returns_index_or_none(tmp_path):
+    _, paths = _paths(tmp_path)
     _real_file(tmp_path)
-    assert branch_holding(pool, tmp_path / "pool" / "data" / "real.bin") == 0
-    assert branch_holding(pool, tmp_path / "pool" / "ghost" / "x.bin") is None
+    assert paths.branch(tmp_path / "pool" / "data" / "real.bin") == 0
+    assert paths.branch(tmp_path / "pool" / "ghost" / "x.bin") is None
 
 
-def test_pool_rel_falls_back_to_name(tmp_path):
-    from dimergio.pool import pool_rel
-
-    assert pool_rel(tmp_path / "pool" / "a" / "b.bin", tmp_path / "pool") == "a/b.bin"
-    assert pool_rel(Path("/somewhere/else/b.bin"), tmp_path / "pool") == "b.bin"
+def test_rel_falls_back_to_name(tmp_path):
+    _, paths = _paths(tmp_path)
+    assert paths.rel(tmp_path / "pool" / "a" / "b.bin") == "a/b.bin"
+    assert paths.rel(Path("/somewhere/else/b.bin")) == "b.bin"
 
 
 def test_io_domains_group_branches_by_device_set(tmp_path, monkeypatch):

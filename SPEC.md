@@ -226,7 +226,31 @@ only subvolume mounts, no btrfs mark is possible and fatrace traces nothing.
 
 A branch that is a subdirectory of a subvolume mount maps through the
 subvolume prefix plus the subdirectory offset. A branch on a non-btrfs
-filesystem has no volume mapping; its paths arrive under the branch itself.
+filesystem has no volume mapping; its paths arrive under the branch itself
+and are mapped into pool space by `PoolPaths` (Section 4.6).
+
+### 4.6 Pool path identity (`PoolPaths`)
+
+One `PoolPaths` instance owns every pool-space path question for a pool,
+built from the pool, the `MountTable`, and the session's data path:
+
+- `canonical(path)` — resolve symlinks, then map the real path into pool
+  space (a path under the pool mount stays; a path under a branch maps to
+  its pool equivalent, deepest branch first); `None` outside the pool.
+- `tracked(path)` — map an observed path to its tracked canonical path:
+  paths under the data path are canonicalized as-is; volume paths are
+  remapped (Section 4.5); paths arriving directly under a branch are
+  canonicalized too. Remapped/canonicalized paths outside the data path
+  are accepted only when they are symlink targets indexed from the data
+  path (`extra_targets`).
+- `branch(path)` — the branch actually holding a pool-space path, by
+  existence on the branch (deepest branch wins for nested branches);
+  `None` when no branch does.
+- `rel(path)` — the pool-relative string for display.
+
+All comparisons resolve both sides first — one equality notion — and
+each method caches per session. There are no other path-identity
+functions in `pool.py`.
 
 ## 5. Data Collection (collector.py)
 
@@ -349,13 +373,13 @@ On each fatrace line (from the main thread):
 
 1. Parse: timestamp, proc, pid, uid, event_type, path
 2. **UID filter**: skip if uid ≠ current user (unless `--sudo`)
-3. **Tracked-path resolution** (`pool.resolve_tracked`): a path under
+3. **Tracked-path resolution** (`PoolPaths.tracked`): a path under
    `data_path` is canonicalized as-is; otherwise a raw btrfs volume path is
    remapped to pool space and accepted only when the real file lives under
    `data_path` or is the target of a symlink indexed there. Paths outside that
    scope are dropped.
 4. **Write detection**: if event is `W`, add path to `_written_paths` and increment `write_count`
-5. **Branch resolution** (`pool.branch_holding`): the branch that actually holds
+5. **Branch resolution** (`PoolPaths.branch`): the branch that actually holds
    the file, or a drop when no branch does. A read is never charged to a
    guessed branch.
 6. **Accumulate**: count the read on the FileAccumulator for this path
@@ -710,7 +734,7 @@ always what landed on the target.
 
 ### 8.2 Path resolution at move time
 
-A move never touches a symlink. `pool.canonical_pool_path` resolves the tracked
+A move never touches a symlink. `PoolPaths.canonical` resolves the tracked
 path to the real file, and the relative path is recomputed from that real
 location, so a plan recorded through a symlink or a raw btrfs volume path still
 moves the file itself. When the canonical path escapes the pool, or the source
