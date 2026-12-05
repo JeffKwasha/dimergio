@@ -11,9 +11,9 @@ from .model import fmt_bytes, speed_color
 from .mover import execute_move_plan
 from .pool import (
     PoolContext,
+    MountTable,
     branch_holding,
     find_pool_for_cwd,
-    read_mounts,
     resolve_tracked,
     volume_mounts,
 )
@@ -254,7 +254,7 @@ def _parse_log(log_path: Path, pool, data_path: Path) -> dict:
     import os as _os
 
     my_uid = _os.getuid()
-    mounts = volume_mounts(pool, read_mounts())
+    mounts = volume_mounts(pool, MountTable.read())
     accumulators: dict[Path, FileAccumulator] = {}
 
     with open(log_path) as f:

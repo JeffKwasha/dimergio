@@ -24,11 +24,11 @@ from .model import (
 )
 from .mmap import proc_comm
 from .pool import (
+    MountTable,
     branch_holding,
     canonical_pool_path,
     io_domains,
     pool_rel,
-    read_mounts,
     resolve_tracked,
     volume_mounts,
 )
@@ -292,7 +292,8 @@ class Collector:
         self.mmap_pids = mmap_pids or []
         self._sampler: IOWaitSampler | None = None
         self.symlink_depth = symlink_depth
-        self._volume_mounts = volume_mounts(pool, read_mounts())
+        self._mounts = MountTable.read()
+        self._volume_mounts = volume_mounts(pool, self._mounts)
         # Per-session caches: paths cannot change location while we run.
         self._resolved_paths: dict[Path, Path | None] = {}
         self._symlink_map: dict[Path, str] = self._build_symlink_map()
@@ -540,7 +541,7 @@ class Collector:
             logger.info("done (preloaded) — %d reads, %d files", nreads, nfiles)
             return self._accumulators
 
-        domains, br2domain = io_domains(self.pool.branches, read_mounts())
+        domains, br2domain = io_domains(self.pool.branches, self._mounts)
         sampler = IOWaitSampler(
             domains,
             br2domain,

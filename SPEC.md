@@ -116,10 +116,15 @@ Parse `/proc/mounts` for filesystems of type `fuse.mergerfs`. Extract:
 
 ### 4.2 Map branches to block devices
 
+One `MountTable` owns all host-mount facts, read once from `/proc/mounts` per
+session. Octal escapes in sources and mountpoints are decoded, and duplicate
+mountpoints (stacked mounts) collapse to the last entry.
+
 For each branch path (e.g. `/mnt/@/nvme_games`):
 
-1. Find the mount whose mountpoint resolves to the branch path, read once from
-   `/proc/mounts` per session.
+1. Find the branch's mount by **longest mountpoint prefix**, not equality: a
+   branch that is a subdirectory of a mount (e.g. `/mnt/@/n128/ai` inside the
+   `/mnt/@/n128` ext4 mount) belongs to that mount.
 2. Take the mount source and resolve it. The kernel device name is its basename,
    so `/dev/dm-11` gives `dm-11`, `/dev/nvme0n1p1` gives `nvme0n1p1`, and a
    `/dev/mapper/...` or `/dev/disk/by-uuid/...` symlink gives whatever it points
@@ -177,6 +182,10 @@ parent volume mount) and remaps each volume path to the pool-relative path
 (`Data/...`), so tracking is identical across branches and mount layouts. A
 btrfs pool therefore needs each filesystem's top-level subvolume mounted; with
 only subvolume mounts, no btrfs mark is possible and fatrace traces nothing.
+
+A branch that is a subdirectory of a subvolume mount maps through the
+subvolume prefix plus the subdirectory offset. A branch on a non-btrfs
+filesystem has no volume mapping; its paths arrive under the branch itself.
 
 ## 5. Data Collection (collector.py)
 

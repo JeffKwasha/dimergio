@@ -4,19 +4,42 @@ import os
 import re
 import sys
 from collections.abc import Container
+from dataclasses import dataclass
 from pathlib import Path
 
 from .model import SPEED_WEIGHTS, Branch, Pool, speed_class_for
 from .state import StateManager
 
-# (source, mountpoint, subvol option) — one entry per mounted filesystem.
-Mount = tuple[str, Path, str]
+
+@dataclass(frozen=True, slots=True)
+class Mount:
+    source: str
+    mountpoint: Path
+    fstype: str
+    subvol: str = ""
 
 
-def read_mounts() -> list[Mount]:
-    mounts: list[Mount] = []
-    try:
-        with open("/proc/mounts") as f:
+_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+class MountTable:
+    """All host-mount facts from /proc/mounts, read once per session.
+
+    Mountpoints are matched by longest prefix: a path inside a mount —
+    including a branch that is a subdirectory of its mount — belongs to
+    that mount. Duplicate mountpoints (stacked mounts) collapse to the
+    last entry.
+    """
+
+    def __init__(self, mounts: list[Mount]):
+        by_mountpoint = {m.mountpoint: m for m in mounts}
+        self._mounts = list(by_mountpoint.values())
+        self._resolved = [(m.mountpoint.resolve(), m) for m in self._mounts]
+
+    @classmethod
+    def read(cls, proc_mounts: Path = Path("/proc/mounts")) -> MountTable:
+        mounts: list[Mount] = []
+        with open(proc_mounts) as f:
             for line in f:
                 parts = line.split()
                 if len(parts) < 4:
@@ -26,10 +49,56 @@ def read_mounts() -> list[Mount]:
                     if opt.startswith("subvol="):
                         subvol = opt[len("subvol="):]
                         break
-                mounts.append((parts[0], Path(parts[1]), subvol))
-    except OSError:
-        pass
-    return mounts
+                mounts.append(Mount(
+                    source=cls._unescape(parts[0]),
+                    mountpoint=Path(cls._unescape(parts[1])),
+                    fstype=parts[2],
+                    subvol=subvol,
+                ))
+        return cls(mounts)
+
+    @staticmethod
+    def _unescape(text: str) -> str:
+        return _OCTAL_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), text)
+
+    def mount_for(self, path: Path) -> Mount | None:
+        resolved = path.resolve()
+        best: Mount | None = None
+        best_depth = -1
+        for mountpoint, mount in self._resolved:
+            if _rel(resolved, mountpoint) is not None and len(mountpoint.parts) > best_depth:
+                best, best_depth = mount, len(mountpoint.parts)
+        return best
+
+    def device_for(self, path: Path) -> str | None:
+        mount = self.mount_for(path)
+        return _device_name(mount.source) if mount else None
+
+    def volume_roots(self, branches: list[Branch]) -> list[tuple[Path, Path]]:
+        """(volume root, subvolume-relative prefix) per btrfs branch.
+
+        fatrace reports through the volume mount (the filesystem's
+        top-level subvolume); a branch inside a subvolume mount maps
+        through the subvolume prefix plus its offset inside the mount.
+        """
+        result: list[tuple[Path, Path]] = []
+        for branch in branches:
+            branch_mount = self.mount_for(branch.path)
+            if branch_mount is None or not branch_mount.subvol:
+                continue
+            vol = next(
+                (m for m in self._mounts if m.source == branch_mount.source and m.subvol in ("", "/")),
+                None,
+            )
+            if vol is None:
+                continue
+            sub_rel = Path(branch_mount.subvol).relative_to("/")
+            inner = _rel(branch.path.resolve(), branch_mount.mountpoint.resolve()) or Path(".")
+            result.append((vol.mountpoint, sub_rel / inner))
+        return result
+
+    def mergerfs_mountpoints(self) -> list[Mount]:
+        return [m for m in self._mounts if m.fstype == "fuse.mergerfs"]
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -41,14 +110,6 @@ def _rel(path: Path, root: Path) -> Path | None:
         return path.relative_to(root)
     except ValueError:
         return None
-
-
-def _mount_source(path: Path, mounts: list[Mount]) -> str | None:
-    resolved = path.resolve()
-    for source, mountpoint, _ in mounts:
-        if mountpoint.resolve() == resolved:
-            return source
-    return None
 
 
 def _device_name(device_path: str, dev_root: Path = Path("/dev")) -> str | None:
@@ -78,10 +139,9 @@ def _rotational(device: str, sys: Path = Path("/sys")) -> bool:
         return True
 
 
-def branch_devices(branch_path: Path, mounts: list[Mount]) -> list[str]:
+def branch_devices(branch_path: Path, mounts: MountTable) -> list[str]:
     """Every device backing the mount; a multi-device btrfs pool reports all members."""
-    source = _mount_source(branch_path, mounts)
-    device = _device_name(source) if source else None
+    device = mounts.device_for(branch_path)
     if device is None:
         return []
 
@@ -98,7 +158,7 @@ def branch_devices(branch_path: Path, mounts: list[Mount]) -> list[str]:
     return [device]
 
 
-def io_domains(branches: list[Branch], mounts: list[Mount]) -> tuple[list[list[str]], list[int]]:
+def io_domains(branches: list[Branch], mounts: MountTable) -> tuple[list[list[str]], list[int]]:
     """Group branches by the set of block devices that back them.
 
     Branches sharing a btrfs pool contend for one device queue. Returns
@@ -121,30 +181,13 @@ def io_domains(branches: list[Branch], mounts: list[Mount]) -> tuple[list[list[s
     return domains, branch_to_domain
 
 
-def volume_mounts(pool: Pool, mounts: list[Mount]) -> list[tuple[Path, Path]]:
+def volume_mounts(pool: Pool, mounts: MountTable) -> list[tuple[Path, Path]]:
     """Correlate each branch's subvolume with its parent btrfs volume mount.
 
     fatrace reports through the volume mount, the pool through the subvolume
     mount; returns [(vol_root, subvol_rel)].
     """
-    result: list[tuple[Path, Path]] = []
-    for branch in pool.branches:
-        branch_dev = None
-        branch_subvol = ""
-        for source, mountpoint, subvol in mounts:
-            if mountpoint == branch.path:
-                branch_dev, branch_subvol = source, subvol
-                break
-        if not branch_dev or not branch_subvol:
-            continue
-        vol_root = None
-        for source, mountpoint, subvol in mounts:
-            if source == branch_dev and subvol in ("", "/"):
-                vol_root = mountpoint
-                break
-        if vol_root is not None:
-            result.append((vol_root, Path(branch_subvol)))
-    return result
+    return mounts.volume_roots(pool.branches)
 
 
 def remap_volume_path(path: Path, mounts: list[tuple[Path, Path]], pool_mount: Path) -> Path | None:
@@ -245,7 +288,7 @@ def pool_rel(path: Path, mount: Path) -> str:
 
 def discover_pools() -> list[Pool]:
     pools_by_mount: dict[str, Pool] = {}
-    mounts = read_mounts()
+    mounts = MountTable.read()
 
     for proc_dir in Path("/proc").iterdir():
         if not proc_dir.name.isdigit():
@@ -279,8 +322,7 @@ def discover_pools() -> list[Pool]:
         for bp in branch_paths:
             if not bp.exists():
                 continue
-            source = _mount_source(bp, mounts)
-            dev = _device_name(source) if source else None
+            dev = mounts.device_for(bp)
             rotational = _rotational(dev) if dev else True
             speed_class = speed_class_for(dev or "", rotational)
 
