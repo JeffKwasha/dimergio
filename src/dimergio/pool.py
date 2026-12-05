@@ -13,7 +13,6 @@ Mount = tuple[str, Path, str]
 
 
 def read_mounts() -> list[Mount]:
-    """Parse /proc/mounts once into the entries every pool helper needs."""
     mounts: list[Mount] = []
     try:
         with open("/proc/mounts") as f:
@@ -56,17 +55,12 @@ def _mount_source(path: Path, mounts: list[Mount]) -> str | None:
 
 
 def _resolve_device(branch_path: Path, mounts: list[Mount]) -> str | None:
-    """Map a branch path to the kernel device name backing it."""
     source = _mount_source(branch_path, mounts)
     return _device_name(source) if source else None
 
 
 def _device_name(device_path: str, dev_root: Path = Path("/dev")) -> str | None:
-    """Kernel device name for a mount source.
-
-    /dev/nvme0n1p1 -> nvme0n1p1, /dev/dm-7 -> dm-7, and a device-mapper or
-    by-uuid symlink resolves to whatever it points at.
-    """
+    """Kernel device name for a mount source; by-uuid/dm symlinks resolve first."""
     if not _is_under(Path(device_path), dev_root):
         return None
     try:
@@ -93,11 +87,7 @@ def _rotational(device: str, sys: Path = Path("/sys")) -> bool:
 
 
 def branch_devices(branch_path: Path, mounts: list[Mount]) -> list[str]:
-    """Every device backing the filesystem mounted at branch_path.
-
-    A branch on a multi-device btrfs pool reports all its member devices; any
-    other mount reports the single device, or [] when it cannot be resolved.
-    """
+    """Every device backing the mount; a multi-device btrfs pool reports all members."""
     source = _mount_source(branch_path, mounts)
     device = _device_name(source) if source else None
     if device is None:
@@ -119,8 +109,8 @@ def branch_devices(branch_path: Path, mounts: list[Mount]) -> list[str]:
 def io_domains(branches: list[Branch], mounts: list[Mount]) -> tuple[list[list[str]], list[int]]:
     """Group branches by the set of block devices that back them.
 
-    Branches sharing a btrfs pool contend for the same device queue, so they
-    form one IO domain. Returns (domain device lists, branch-to-domain index).
+    Branches sharing a btrfs pool contend for one device queue. Returns
+    (domain device lists, branch-to-domain index).
     """
     by_devices: dict[tuple[str, ...], int] = {}
     domains: list[list[str]] = []
@@ -142,9 +132,8 @@ def io_domains(branches: list[Branch], mounts: list[Mount]) -> tuple[list[list[s
 def volume_mounts(pool: Pool, mounts: list[Mount]) -> list[tuple[Path, Path, int]]:
     """Correlate each branch's subvolume with its parent btrfs volume mount.
 
-    fatrace reports paths through the volume mount (e.g.
-    /mnt/dev/HGST_r1/@/games/…), while the pool/branch uses a subvolume mount
-    (e.g. /mnt/@/r1_games/…). Returns [(vol_root, subvol_rel, branch_idx)].
+    fatrace reports through the volume mount, the pool through the subvolume
+    mount; returns [(vol_root, subvol_rel, branch_idx)].
     """
     result: list[tuple[Path, Path, int]] = []
     for idx, branch in enumerate(pool.branches):
@@ -167,7 +156,6 @@ def volume_mounts(pool: Pool, mounts: list[Mount]) -> list[tuple[Path, Path, int
 
 
 def remap_volume_path(path: Path, mounts: list[tuple[Path, Path, int]], pool_mount: Path) -> Path | None:
-    """Convert a raw btrfs volume path to its pool-space equivalent."""
     for vol_root, subvol_rel, _ in mounts:
         rel = _rel(subvol_rel, Path("/"))
         if rel is None:
@@ -180,11 +168,8 @@ def remap_volume_path(path: Path, mounts: list[tuple[Path, Path, int]], pool_mou
 
 
 def canonical_pool_path(pool: Pool, path: Path, cache: dict[Path, Path | None] | None = None) -> Path | None:
-    """Resolve path to the real file's pool-space location.
-
-    Symlinks are resolved. A real path under the pool mount is returned as-is;
-    a real path on a branch mount is mapped back to its pool equivalent
-    (pool.mount / branch_rel). None means the path escapes the pool.
+    """Real file's pool-space location: symlinks resolved, branch paths mapped
+    back to the pool equivalent, None when the path escapes the pool.
     """
     if cache is not None and path in cache:
         return cache[path]
@@ -218,10 +203,9 @@ def resolve_tracked(
 ) -> Path | None:
     """Map an observed path to its tracked pool-space canonical path.
 
-    Paths under the watched data path are tracked whatever they resolve to.
-    Paths reported elsewhere are first remapped from a raw btrfs volume path,
-    then accepted only when the real file lives under the data path or is one
-    of ``extra_targets`` (symlink targets the user can see inside it).
+    Paths under ``data_path`` are tracked whatever they resolve to; paths
+    reported elsewhere are remapped from the volume mount and accepted only
+    when they land under ``data_path`` or in ``extra_targets``.
     """
     if _is_under(path, data_path):
         return canonical_pool_path(pool, path)
@@ -241,11 +225,10 @@ def resolve_tracked(
 
 
 def branch_holding(pool: Pool, path: Path, cache: dict[Path, int | None] | None = None) -> int | None:
-    """Index of the branch that holds ``path``, or None when none does.
+    """Branch index holding ``path``, or None when no branch really does.
 
-    None is not a guess: paths recorded through a symlink or mergerfs artifact
-    have no real location on any branch, and callers drop them instead of
-    attributing I/O to the wrong device.
+    Symlink/mergerfs artifact paths have no real location; callers drop them
+    rather than blaming the wrong device.
     """
     if cache is not None and path in cache:
         return cache[path]
@@ -264,7 +247,6 @@ def branch_holding(pool: Pool, path: Path, cache: dict[Path, int | None] | None 
 
 
 def pool_rel(path: Path, mount: Path) -> str:
-    """Pool-relative string for ``path``, falling back to its name."""
     rel = _rel(path, mount)
     return str(rel) if rel is not None else path.name
 
@@ -281,7 +263,6 @@ def discover_pools() -> list[Pool]:
         except OSError:
             continue
 
-        # cmdline is NUL-separated
         args = cmdline.split(b"\x00")
         if not args:
             continue
@@ -297,7 +278,6 @@ def discover_pools() -> list[Pool]:
         branch_spec = args_str[1]
         mount_point = args_str[2]
 
-        # Extract fsname from -o options
         all_opts = " ".join(args_str[3:])
         m = re.search(r"\bfsname=([^,\s]+)", all_opts)
         name = m.group(1) if m else Path(mount_point).name
@@ -349,7 +329,6 @@ def find_pool(mount_point: str | Path) -> Pool | None:
 
 
 def find_pool_for_cwd() -> Pool | None:
-    """Find mergerfs pool containing current working directory (mount or branch)."""
     cwd = Path.cwd().resolve()
     for pool in discover_pools():
         try:
@@ -367,12 +346,12 @@ def find_pool_for_cwd() -> Pool | None:
 
 
 class PoolContext:
-    """A resolved mergerfs pool plus its derived resources (state, branch lookups).
+    """A resolved mergerfs pool plus its derived state and branch lookups.
 
-    This is the single source of pool identity: every command and helper goes
-    through it so the pool name used for state files can never diverge between
-    code paths. Accepts either an already-resolved ``Pool`` or a mount path/string
-    (which it resolves via :func:`find_pool`)."""
+    The single source of pool identity: every command and helper goes through
+    it so the pool name used for state files cannot diverge. Accepts a
+    ``Pool`` or a mount path/string (resolved via :func:`find_pool`).
+    """
 
     def __init__(self, pool_or_mount: "Pool | str | Path"):
         if isinstance(pool_or_mount, Pool):

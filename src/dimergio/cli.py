@@ -12,13 +12,13 @@ from .mover import execute_move_plan
 from .pool import (
     PoolContext,
     branch_holding,
-    find_pool,
     find_pool_for_cwd,
     read_mounts,
     resolve_tracked,
     volume_mounts,
 )
 from .state import StateManager
+from .setup import run_setup
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,6 @@ def _resolve_data_path(args_data: str | None, pool) -> Path:
 
 
 def _get_default_pool() -> str | None:
-    """Get the pool path auto-detected from CWD, or None if not found."""
     pool = find_pool_for_cwd()
     if pool:
         return str(pool.mount)
@@ -152,7 +151,6 @@ def cmd_status(args: argparse.Namespace) -> None:
     from rich.console import Console
     from rich.table import Table
 
-    status_color = {"verified": "green", "pending": "yellow", "problem": "red"}
     table = Table(show_header=True, header_style="bold", expand=False)
     table.add_column("File", ratio=1, no_wrap=True)
     table.add_column("Status", width=10, no_wrap=True)
@@ -332,8 +330,7 @@ def _branch_speed_class(pool, label: str) -> str:
 
 
 def _print_results(summary, pool) -> tuple[int, list[str]]:
-    """Render the post-move operations list, color-coded by destination branch.
-    Returns (succeeded, moved_pool_paths) for the operations that succeeded."""
+    """Render the post-move operations list; returns the moved pool paths."""
     succeeded, failed, _failed_list, operations, total_bytes = summary
     moved_paths: list[str] = []
     if not operations:
@@ -371,8 +368,7 @@ def _print_results(summary, pool) -> tuple[int, list[str]]:
 
 
 def _note_free_originals(pool, moved_paths: list[str]) -> None:
-    """After moves, note the redundant renamed originals left behind and
-    point at the command that can verify & free them later."""
+    """Point at the command that verifies and frees the renamed originals."""
     if not moved_paths:
         return
     ctx = PoolContext(pool)
@@ -405,6 +401,10 @@ def _note_free_originals(pool, moved_paths: list[str]) -> None:
     print(f"To verify & free them, run 'dimergio cleanup --pool {ctx.mount} -d'; 'dimergio undo' reverts.")
 
 
+def cmd_setup(args: argparse.Namespace) -> None:
+    sys.exit(run_setup(rebuild=args.rebuild))
+
+
 def build_parser() -> argparse.ArgumentParser:
     from . import __version__
 
@@ -429,8 +429,9 @@ def build_parser() -> argparse.ArgumentParser:
     wp.add_argument("--pid", type=int, help="Auto-quit when this PID exits")
     wp.add_argument("--mmap-pid", type=int, action="append", default=[],
                     help="Watch mmap page-fault reads of this PID (repeatable; needs dimergio-mmap)")
-    wp.add_argument("--no-sudo", dest="sudo", action="store_false",
-                    help="Run fatrace without sudo (needs cap_sys_admin,cap_dac_read_search on the fatrace binary)")
+    wp.add_argument("--sudo", action="store_true",
+                    help="Run fatrace via sudo -n (needs your own passwordless grant; "
+                         "default: direct spawn with file capabilities)")
     wp.add_argument("--iowait-interval", type=int, default=10,
                     help="I/O wait sampling interval in ms (default: 10 = 100Hz)")
     wp.add_argument("--verify", action="store_true",
@@ -459,8 +460,12 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--pool", default=default_pool, help=pool_help)
     up.add_argument("--all", action="store_true", help="Undo all migrations")
 
+    su = sub.add_parser("setup", help="Install the helper binaries and grant their capabilities")
+    su.add_argument("--rebuild", action="store_true",
+                    help="Rebuild dimergio-mmap even when it is already installed")
+
     parser.set_defaults(
-        sudo=True,
+        sudo=False,
         pool=default_pool,
         data=None,
         process=None,
@@ -473,5 +478,6 @@ def build_parser() -> argparse.ArgumentParser:
         offline=False,
         from_log=None,
         mmap_pid=[],
+        rebuild=False,
     )
     return parser

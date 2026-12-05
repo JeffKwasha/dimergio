@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
@@ -36,33 +36,32 @@ from .tui_keys import Keys, apply_nav, read_key, terminfo_keymap
 
 logger = logging.getLogger(__name__)
 
-TS    = r"(?P<ts>\d+\.\d+)"       # timestamp  1780199328.059849
-PROC  = r"(?P<proc>\S+)"          # process    wineserver
-PID   = r"(?P<pid>\d+)"           # pid        1603752
-UID   = r"(?P<uid>\d+)"           # uid        1000
-GID   = r"(?P<gid>\d+)"           # gid        1000
-EVENT = r"(?P<event>\w+)"         # event      R, RC, W, O
-PATH  = r"(?P<path>/.*)"          # path       /mnt/dev/HGST_r1/... (may contain spaces!)
-S     = r"\s+"                    # whitespace separator
+TS    = r"(?P<ts>\d+\.\d+)"
+PROC  = r"(?P<proc>\S+)"
+PID   = r"(?P<pid>\d+)"
+UID   = r"(?P<uid>\d+)"
+GID   = r"(?P<gid>\d+)"
+EVENT = r"(?P<event>\w+)"
+PATH  = r"(?P<path>/.*)"
+S     = r"\s+"
 
 # fatrace: TIMESTAMP PROC(PID) [UID:GID]: EVENT  /PATH
 _LINE_RE = re.compile(
     rf"^{TS}{S}{PROC}\({PID}\){S}\[{UID}:{GID}\]:{S}{EVENT}{S}{PATH}$"
 )
 
+FATRACE_STARTUP_GRACE = 1.0
+FATRACE_STARTUP_POLL = 0.05
+FATRACE_STDERR_TAIL = 20
+
 
 def _cycle_sort_key(current: str, direction: int, keys: tuple[str, ...]) -> str:
-    """Rotate the active sort column by `direction` (-1 left, +1 right)."""
     idx = keys.index(current)
     return keys[(idx + direction) % len(keys)]
 
 
 def _read_diskstats() -> dict[str, int]:
-    """Read /proc/diskstats once and return {device_name: io_ticks}.
-
-    ``io_ticks`` is the 13th field (0-indexed column 12) in
-    ``/proc/diskstats``.  Returns an empty dict if the file cannot be read.
-    """
+    """``io_ticks`` is field 13 (index 12) of /proc/diskstats; {} when unreadable."""
     result: dict[str, int] = {}
     try:
         with open("/proc/diskstats") as f:
@@ -80,15 +79,11 @@ def _read_diskstats() -> dict[str, int]:
 
 
 class IOWaitSampler:
-    """Bills per-domain device busy time to the reads that arrived in that window.
+    """Bill each window's device busy time to the reads that arrived in it.
 
-    Branches are grouped into *IO domains*: all branches on the same set of
-    physical block devices (one btrfs pool) share a domain. Each window's
-    ``io_ticks`` delta across every device in a domain is summed, then at the
-    tick that closes the window it is split across the read events recorded
-    during that window, in proportion to each file's share of the count. A
-    window with no reads drops its busy time, because no observed read
-    explains it. Nothing is carried between windows.
+    Branches on the same block devices share an IO domain; the domain's
+    io_ticks delta is split across the window's read events by count share.
+    A window with no reads drops its busy time; nothing carries between windows.
     """
 
     MIN_INTERVAL_MS = 5
@@ -131,7 +126,6 @@ class IOWaitSampler:
 
     @property
     def total_iowait_sec(self) -> float:
-        """Cumulative wall-clock device-busy time across all domains (seconds)."""
         return self._total_iowait_ms / 1000.0
 
     def set_interval_ms(self, ms: int) -> None:
@@ -140,7 +134,6 @@ class IOWaitSampler:
         self._interval = ms / 1000
 
     def record_event(self, branch_idx: int, key: object, n: int = 1) -> None:
-        """Count ``n`` reads for ``key`` in this branch's window."""
         domain_idx = self._br2domain[branch_idx]
         with self._lock:
             counts = self._counts[domain_idx]
@@ -173,7 +166,6 @@ class IOWaitSampler:
             self._sample_once(_read_diskstats())
 
     def _sample_once(self, stats: dict[str, int]) -> None:
-        """Close one window: bill its busy time to the reads that arrived in it."""
         timestamp = datetime.datetime.now().isoformat()
         charges: dict[object, float] = {}
         with self._lock:
@@ -213,8 +205,52 @@ class IOWaitSampler:
             self._on_charge(charges)
 
 
+FATRACE_COPY = Path(__file__).resolve().parent / "bin" / "fatrace"
+FATRACE_SYSTEM = Path("/usr/sbin/fatrace")
+
+
+def _fatrace_copy_is_stale() -> bool:
+    copy = FATRACE_COPY.stat()
+    system = FATRACE_SYSTEM.stat()
+    return (copy.st_size, copy.st_mtime_ns) != (system.st_size, system.st_mtime_ns)
+
+
+def _fatrace_binary() -> str:
+    if not FATRACE_COPY.is_file():
+        return shutil.which("fatrace") or str(FATRACE_SYSTEM)
+    if FATRACE_SYSTEM.is_file() and _fatrace_copy_is_stale():
+        _print_copy_command(
+            sys.stderr,
+            f"dimergio's fatrace copy is out of date — {FATRACE_SYSTEM} has "
+            "changed (an apt upgrade?). Re-install it:",
+        )
+        sys.exit(1)
+    return str(FATRACE_COPY)
+
+
+def _sudo_fatrace_binary() -> str:
+    return shutil.which("fatrace") or str(FATRACE_SYSTEM)
+
+
+_PRIVILEGE_LEAD = (
+    "dimergio needs the capability copy to run fatrace unprivileged — "
+    "make it once in your own terminal:"
+)
+
+
+def _print_copy_command(file, lead: str) -> None:
+    copy = FATRACE_COPY
+    print(
+        f"\n{lead}\n"
+        f"  mkdir -p {copy.parent}\n"
+        f"  cp --reflink=auto -p {FATRACE_SYSTEM} {copy}\n"
+        f"  chmod 0750 {copy}\n"
+        f"  sudo setcap cap_sys_admin,cap_dac_read_search+ep {copy}\n",
+        file=file,
+    )
+
+
 class Collector:
-    """Runs fatrace, accumulates read events with I/O wait correlation."""
 
     def __init__(
         self,
@@ -251,12 +287,13 @@ class Collector:
         self._preloaded = preloaded
         self._fatrace_proc: subprocess.Popen | None = None
         self._fatrace_thread: threading.Thread | None = None
+        self._fatrace_stderr: deque[str] = deque(maxlen=FATRACE_STDERR_TAIL)
+        self._fatrace_stderr_thread: threading.Thread | None = None
         self.mmap_pids = mmap_pids or []
         self._sampler: IOWaitSampler | None = None
         self.symlink_depth = symlink_depth
         self._volume_mounts = volume_mounts(pool, read_mounts())
-        # Canonicalized-path cache (per session; paths do not change location
-        # while we run) and the one-time symlink reverse map (shortest wins).
+        # Per-session caches: paths cannot change location while we run.
         self._resolved_paths: dict[Path, Path | None] = {}
         self._symlink_map: dict[Path, str] = self._build_symlink_map()
         from .mmap import MmapWatcher
@@ -271,16 +308,11 @@ class Collector:
         )
 
     def _on_mmap_failure(self, reason: str) -> None:
-        """A tracer the user asked for has stopped; the TUI shows it next frame."""
         self._mmap_notice = f"mmap tracing failed: {reason}"
 
     def _build_symlink_map(self) -> dict[Path, str]:
-        """One-time reverse map: real file → shortest symlink relpath (from pwd).
-
-        Walks ``data_path`` (the pwd anchor) up to ``symlink_depth`` levels and
-        indexes every symlink by its resolved target. On collision the shorter
-        relpath wins (longer ones are forgotten). Used only for display; the
-        real path is always kept for moves. Depth 0 disables the map.
+        """Real file → shortest symlink relpath, indexed from pwd up to
+        ``symlink_depth``; display only, and depth 0 disables the map.
         """
         result: dict[Path, str] = {}
         if self.symlink_depth <= 0 or not self.data_path.exists():
@@ -317,11 +349,9 @@ class Collector:
         return result
 
     def _canonicalize(self, path: Path) -> Path | None:
-        """Pool-space location of the real file behind ``path``, cached."""
         return canonical_pool_path(self.pool, path, self._resolved_paths)
 
     def _display_name_for(self, path: Path) -> str:
-        """Symlink path for ``path`` when one is indexed, else the rel path."""
         target = self._canonicalize(path)
         if target is not None:
             link = self._symlink_map.get(target)
@@ -370,30 +400,24 @@ class Collector:
             s.tracked = cum / total <= 0.80 or len([x for x in ranked if x.tracked]) == 0
 
     def _build_fatrace_cmd(self) -> list[str]:
-        """Construct the fatrace command line (single source of truth)."""
-        fatrace = shutil.which("fatrace") or "/usr/sbin/fatrace"
+        use_sudo = self.use_sudo and os.geteuid() != 0
+        fatrace = _sudo_fatrace_binary() if use_sudo else _fatrace_binary()
         cmd = [fatrace, "-f", "RW", "-u", "-t", "-t"]
-        if self.use_sudo and os.geteuid() != 0:
-            import getpass
-
-            user = getpass.getuser()
-            print("\nTip: run this once to skip the password prompt:")
-            print(
-                f"  echo '{user} ALL=(root) NOPASSWD: {fatrace}' | "
-                f"sudo tee /etc/sudoers.d/dimergio && sudo chmod 0440 /etc/sudoers.d/dimergio\n"
-            )
-            cmd = ["sudo"] + cmd
+        if use_sudo:
+            # An interactive sudo prompt started while the TUI owns the tty
+            # is unreachable and its termios restore kills the TUI's keyboard
+            # input (the same hazard mmap.py documents).
+            cmd = ["sudo", "-n"] + cmd
         return cmd
 
     def start_fatrace(self, sampler: IOWaitSampler) -> None:
-        """Spawn fatrace and its reader thread together.
-
-        Owning both here means pause/resume can never leave a running
-        fatrace with no reader (the old MONITOR↔SELECT desync bug).
+        """Spawn fatrace and its reader thread together so pause/resume can
+        never leave a running fatrace with no reader.
         """
         if self._fatrace_proc is not None:
             return
         cmd = self._build_fatrace_cmd()
+        self._fatrace_stderr.clear()
 
         def reader() -> None:
             assert self._fatrace_proc is not None and self._fatrace_proc.stdout is not None
@@ -412,18 +436,71 @@ class Collector:
                 elif self._verbose:
                     logger.info("  → dropped")
 
-        self._fatrace_proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            cwd=str(self.pool.mount),
-        )
+        def stderr_drain() -> None:
+            assert self._fatrace_proc is not None and self._fatrace_proc.stderr is not None
+            for raw in self._fatrace_proc.stderr:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self._fatrace_stderr.append(line)
+
+        try:
+            self._fatrace_proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=str(self.pool.mount),
+            )
+        except OSError as exc:
+            print(f"dimergio could not start fatrace: {exc}", file=sys.stderr)
+            sys.exit(1)
         assert self._fatrace_proc.stdout is not None
         self._fatrace_thread = threading.Thread(target=reader, daemon=True)
         self._fatrace_thread.start()
+        self._fatrace_stderr_thread = threading.Thread(target=stderr_drain, daemon=True)
+        self._fatrace_stderr_thread.start()
+
+        deadline = time.monotonic() + FATRACE_STARTUP_GRACE
+        code = self._fatrace_proc.poll()
+        while code is None and time.monotonic() < deadline:
+            time.sleep(FATRACE_STARTUP_POLL)
+            code = self._fatrace_proc.poll()
+        if code is None:
+            # A degraded fatrace stays alive: with every watch denied it
+            # traces nothing while the TUI would sit forever quiet.
+            if self._fatrace_stderr_thread is not None:
+                self._fatrace_stderr_thread.join(timeout=0.2)
+            if any("Operation not permitted" in line for line in self._fatrace_stderr):
+                tail = "\n".join(self._fatrace_stderr)
+                print(
+                    "fatrace started but could not watch anything "
+                    f"(missing privilege):\n{tail}",
+                    file=sys.stderr,
+                )
+                _print_copy_command(sys.stderr, _PRIVILEGE_LEAD)
+                sys.exit(1)
+            return
+        if self._fatrace_stderr_thread is not None:
+            self._fatrace_stderr_thread.join(timeout=0.2)
+        tail = "\n".join(self._fatrace_stderr)
+        detail = f":\n{tail}" if tail else " (no error output; killed by signal?)"
+        print(
+            f"fatrace exited during startup with exit code {code}{detail}",
+            file=sys.stderr,
+        )
+        # sudo authors its refusals with a "sudo:" prefix; an unprivileged
+        # direct spawn dies in fanotify. Both mean the capability copy is the
+        # fix — other deaths (bad option, crash) need no procedure.
+        if any("sudo:" in line for line in self._fatrace_stderr):
+            _print_copy_command(
+                sys.stderr,
+                "sudo declined to run fatrace. The default mode needs no "
+                "grant — make the capability copy instead and drop --sudo:",
+            )
+        elif any("fanotify" in line for line in self._fatrace_stderr):
+            _print_copy_command(sys.stderr, _PRIVILEGE_LEAD)
+        sys.exit(1)
 
     def stop_fatrace(self) -> None:
-        """Terminate fatrace and join its reader thread cleanly."""
         if self._fatrace_proc is None:
             return
         self._fatrace_proc.terminate()
@@ -433,8 +510,11 @@ class Collector:
             self._fatrace_proc.kill()
         if self._fatrace_thread is not None:
             self._fatrace_thread.join(timeout=2)
+        if self._fatrace_stderr_thread is not None:
+            self._fatrace_stderr_thread.join(timeout=2)
         self._fatrace_proc = None
         self._fatrace_thread = None
+        self._fatrace_stderr_thread = None
 
     @property
     def is_monitoring(self) -> bool:
@@ -470,13 +550,26 @@ class Collector:
         )
         sampler.start()
         self._sampler = sampler
-        self.start_fatrace(sampler)
+        # Startup can raise SystemExit before the try below; tear down what it started.
+        try:
+            self.start_fatrace(sampler)
+        except SystemExit:
+            self.stop_fatrace()
+            sampler.stop()
+            raise
 
         for pid in self.mmap_pids:
-            if not self._mmap_watcher.enable(pid, self._on_mmap):
-                reason = self._mmap_watcher.last_error or "unknown reason"
-                logger.warning("mmap tracing for pid %d could not start: %s", pid, reason)
-                self._mmap_notice = f"mmap pid {pid}: {reason}"
+            if self._mmap_watcher.enable(pid, self._on_mmap):
+                continue
+            reason = self._mmap_watcher.last_error or "unknown reason"
+            print(
+                f"mmap tracing for pid {pid} could not start: {reason}",
+                file=sys.stderr,
+            )
+            print("Fix the helper permissions with: dimergio setup", file=sys.stderr)
+            self.stop_fatrace()
+            sampler.stop()
+            sys.exit(1)
 
         use_interactive = (
             not self.pid
@@ -496,7 +589,6 @@ class Collector:
             sampler.stop()
             self._mmap_watcher.stop()
 
-        elapsed = self._pid_stats_total_reads()
         nfiles = len(self._accumulators)
         nreads = sum(a.total_reads for a in self._accumulators.values())
         written = len(self._written_paths)
@@ -508,7 +600,6 @@ class Collector:
         return sum(s.read_count for s in self._pid_stats.values())
 
     def _run_passive(self, proc, read_thread, sampler) -> None:
-        start_time = time.time()
         self._stop_flag.clear()
 
         while not self._stop_flag.is_set():
@@ -544,30 +635,19 @@ class Collector:
         re_eval_at = start_time + 30
         nand_warn = True
 
-        # Single merged "browse" screen replaces the old MONITOR/SELECT split.
-        # Sampling runs continuously for the whole session; there is no
-        # separate monitor mode to switch into, so no fatrace respawn (and
-        # thus no reader-thread desync) can occur.
-        in_preview = False  # merged screen always starts in browse
+        in_preview = False
         file_scroll = 0
         file_selected = 0
-        # Sort columns cycled with Left/Right. Default orders by iowait cost
-        # per physical MB (byte-weighted), per the design.
         sort_key = KEYS.SORT[0]
         file_marks: dict[Path, int] = {}
         pending_plans: list = []
         quit_confirm_at: float | None = None
         clear_stats_at: float | None = None
         show_exited: bool = False
-        # Focus ("files" | "procs") + process-list cursor. TAB switches focus;
-        # Home/End are aliases. Arrow keys navigate the focused list and
-        # Left/Right re-sort whichever panel is focused.
         focus = "files"
         proc_scroll = 0
         proc_selected = 0
-        # Sort column for the process panel (cycled by Left/Right when focused).
         proc_sort = KEYS.PROC_SORT[0]
-        # Transient status message (e.g. mmap tracer missing), shown briefly.
         flash_msg = ""
         flash_at: float | None = None
 
@@ -581,7 +661,6 @@ class Collector:
             return f"{m:02d}:{s:02d}"
 
         def _display_label(acc) -> str:
-            """Symlink name when one is indexed, else the pool-relative path."""
             return acc.display_name or self._display_name_for(acc.path)
 
         def _sort_value(acc, key: str) -> float:
@@ -592,8 +671,6 @@ class Collector:
             return acc.iowait_debt  # "iowait"
 
         def _sorted_files(key: str | None = None):
-            # Files written during our run are ineligible for moves, so they
-            # are excluded from the ranked/selectable list.
             candidates = [a for a in self._accumulators.values() if a.write_count == 0]
             return sorted(
                 candidates,
@@ -609,9 +686,7 @@ class Collector:
         _multi_branch_cache: dict[Path, bool] = {}
 
         def _on_multiple_branches(acc) -> bool:
-            # Memoized per session: a file's multi-branch status does not
-            # change while dimergio runs, so we avoid rebuilding a
-            # PoolContext on every 4 Hz render frame.
+            # Memoized: branch status cannot change mid-session.
             cached = _multi_branch_cache.get(acc.path)
             if cached is not None:
                 return cached
@@ -622,10 +697,7 @@ class Collector:
             _multi_branch_cache[acc.path] = result
             return result
 
-        # File sizes are read-only for our purposes, so stat each path once
-        # (the first time it is needed) and cache it for the whole session.
-        # This avoids per-frame syscalls and is safe because we never move or
-        # rewrite files we observed being written during the run.
+        # Stat each path once per session; dimergio never rewrites or moves these files.
         _size_cache: dict[Path, int] = {}
 
         def _file_size(acc) -> int:
@@ -642,7 +714,6 @@ class Collector:
             return effective_size_bytes(_file_size(acc))
 
         def _iowait_per_mb(acc) -> float:
-            """iowait debt normalized by effective physical size (seconds/MB)."""
             return acc.iowait_debt / (_effective_size(acc) / 1_000_000)
 
         def _calc_select_stats() -> tuple[float, float, dict[int, int]]:
@@ -650,11 +721,9 @@ class Collector:
                 acc for acc in _sorted_files()
                 if (tidx := file_marks.get(acc.path)) is not None and tidx < len(branches)
             ]
-            # Weight estimated savings by physical size relative to the
-            # marked set's average, so a large slow file counts more than a
-            # tiny one with equal raw iowait. fatrace reports no per-event
-            # bytes, so this only rescales the estimate; it never changes
-            # which files are marked.
+            # Weight savings by physical size vs the marked set's average;
+            # fatrace has no per-event bytes, so only the estimate rescales,
+            # never which files are marked.
             avg_eff = (sum(_effective_size(a) for a in marked) / len(marked)) if marked else 1
 
             total_saved = 0.0
@@ -678,7 +747,6 @@ class Collector:
                 parts.append(f"[{c}]{i}:{b.short_label}({b.speed_weight}x)[/{c}]")
             return Text.from_markup("  ".join(parts))
 
-        # ─── Shared layout helpers ─────────────────────────────────────
         def _visible_file_slice(sorted_f):
             max_vis = _visible_rows()
             scroll_end = min(len(sorted_f), file_scroll + max_vis)
@@ -689,7 +757,6 @@ class Collector:
                 return Text("Press q again within 4s to quit, any other key to cancel.", style="bold yellow")
             return None
 
-        # ─── BROWSE layout (merged monitor + select) ─────────────────
         def _build_browse(now: float) -> Panel:
             nonlocal focus, proc_scroll, proc_selected, flash_msg, flash_at
             if self._mmap_notice is not None:
@@ -750,14 +817,13 @@ class Collector:
             )
 
             tiers_line = Text.from_markup(
-                f"[bold]Tiers:[/bold]  " + "  ".join(
+                "[bold]Tiers:[/bold]  " + "  ".join(
                     f"[{speed_color(b.speed_class)}]{i}:{b.short_label}({b.speed_weight}x)[/{speed_color(b.speed_class)}]"
                     for i, b in enumerate(branches)
                 )
                 + f"   [dim]M:nand:[/dim]{'ON' if nand_warn else 'OFF'}"
             )
 
-            # Live process table (only meaningful while monitoring).
             proc_table: Table | None = None
             if self.is_monitoring:
                 proc_table = Table(show_header=True, header_style="bold", box=_SIMPLE_BOX, expand=True, pad_edge=False)
@@ -796,7 +862,6 @@ class Collector:
                             style=row_style,
                         )
 
-            # File table with FROM/TO marking columns + cursor highlight.
             sorted_f = _sorted_files()
             max_vis, scroll_end, visible_files = _visible_file_slice(sorted_f)
 
@@ -842,7 +907,6 @@ class Collector:
                         style=row_style,
                     )
 
-            # Tier reads / iowait summary.
             tier_reads = [0] * len(branches)
             tier_iowait = [0.0] * len(branches)
             for acc in self._accumulators.values():
@@ -892,7 +956,6 @@ class Collector:
                 border_style="dim",
             )
 
-        # ─── PREVIEW layout ─────────────────────────────────────────────
         def _build_preview() -> Panel:
             total = 0
             table = Table(show_header=True, header_style="bold", box=_SIMPLE_BOX, expand=True, pad_edge=False)
@@ -925,21 +988,13 @@ class Collector:
             status = qc if qc is not None else Text("Enter: execute   Esc: back to browse   q: quit", style="bold yellow")
 
             return Panel(
-                Group(header, table),
+                Group(header, table, status),
                 title=f"dimergio — {self.pool.mount}  [bold yellow]PREVIEW[/bold yellow]",
                 subtitle=KEYS.PREVIEW_HINT,
                 border_style="yellow",
             )
 
-        # ─── Key handling ───────────────────────────────────────────────
-        # All keys are parsed by readchar into complete strings (see the
-        # reader thread below), so handlers only ever see whole keystrokes
-        # — never a half-read escape sequence. Every binding is defined once
-        # on the KEYS object, so handlers and the on-screen legend
-        # can never drift apart.
-
         def _nav_file(key: str) -> bool:
-            """Scroll the file list. Single navigation path for all modes."""
             nonlocal file_scroll, file_selected
             kind = KEYS.NAV.get(key)
             if kind is None:
@@ -950,10 +1005,8 @@ class Collector:
             return True
 
         def _proc_rows() -> list[tuple[int, str, int, int, str]]:
-            """Ordered process rows: (pid, name, reads, mmap_bytes, status).
-
-            Rows are sorted by the currently focused process column (``proc_sort``):
-            mmap bytes, fatrace read count, or total iowait.
+            """Rows as (pid, name, reads, mmap_bytes, status), sorted by the
+            focused ``proc_sort`` column.
             """
             rows: list[tuple[int, str, int, int, str]] = []
             seen: set[int] = set()
@@ -980,7 +1033,6 @@ class Collector:
             return rows
 
         def _proc_visible_rows() -> list[tuple[int, str, int, int, str]]:
-            """Filtered (by show_exited) process rows used by render + handler."""
             return [r for r in _proc_rows() if show_exited or r[4] != "exited"]
 
         def _nav_proc(key: str) -> bool:
@@ -1021,9 +1073,6 @@ class Collector:
             nonlocal file_scroll, file_selected, clear_stats_at, nand_warn, pending_plans
             nonlocal show_exited, sort_key, proc_sort, in_preview, focus, proc_scroll, proc_selected
 
-            # Focus switching — TAB toggles between the file and process lists
-            # (Home/End kept as aliases). Offline review has no process table,
-            # so refuse to focus it there.
             def _focus_procs() -> bool:
                 if not self.is_monitoring:
                     _set_flash("process list only while watching — offline review has no live processes")
@@ -1049,7 +1098,6 @@ class Collector:
                 _focus_files()
                 return False
 
-            # Keys that act globally regardless of focus.
             if key == KEYS.SHOW_EXITED:
                 show_exited = not show_exited
                 return False
@@ -1073,7 +1121,6 @@ class Collector:
                 _focus_procs()
                 return False
 
-            # Left/Right re-sort the focused panel.
             if key == KEYS.SORT_LEFT:
                 if focus == "procs":
                     proc_sort = _cycle_sort_key(proc_sort, 1, KEYS.PROC_SORT)
@@ -1088,8 +1135,6 @@ class Collector:
                 return False
 
             if focus == "procs":
-                # Empty process list: fall through to the file list so arrows
-                # never feel dead (and flip focus back to files).
                 if not _proc_visible_rows():
                     focus = "files"
                 else:
@@ -1107,7 +1152,6 @@ class Collector:
                                 _set_flash(f"mmap: {reason}")
                     return False
 
-            # ── file focus ────────────────────────────────────────────
             sorted_f = _sorted_files()
 
             if key == KEYS.CLEAR_STATS:
@@ -1158,11 +1202,8 @@ class Collector:
                 return False
             return False
 
-        # ─── Keyboard reader thread ─────────────────────────────────────
-        # The terminal is already in raw mode. We read bytes directly with
-        # sys.stdin.read(1) and assemble escape sequences ourselves, mirroring
-        # readchar.readkey() but avoiding its TCSAFLUSH which drops buffered
-        # keystrokes.
+        # Raw mode is already on: assemble escape sequences ourselves, as in
+        # readchar.readkey(), but without its TCSAFLUSH dropping keystrokes.
         import queue
 
         import termios
@@ -1178,16 +1219,13 @@ class Collector:
 
         _key_q: "queue.Queue[str | None]" = queue.Queue()
         _stop_reader = threading.Event()
-        # Broad compatibility: the actual sequences come from this terminal's
-        # terminfo entry. When that can't be resolved, normalize_key's
+        # Sequences come from this terminal's terminfo; normalize_key's
         # kitty-compatible dialect table is the fallback.
         _keymap = terminfo_keymap()
 
         def _read_raw_key() -> str | None:
-            """Read a single keystroke from the raw terminal.
-
-            Escape sequences are assembled in tui_keys.read_key, which waits a
-            bounded time after a bare ESC so the Esc key still arrives as Esc.
+            """One keystroke; escape sequences are assembled in
+            tui_keys.read_key, which bounds the wait after a bare ESC.
             """
             import select
 
@@ -1219,7 +1257,7 @@ class Collector:
             return _build_preview() if in_preview else _build_browse(time.time())
 
         try:
-            with Live(console=console, screen=True, refresh_per_second=4, get_renderable=_get_layout) as live:
+            with Live(console=console, screen=True, refresh_per_second=4, get_renderable=_get_layout):
                 while not self._stop_flag.is_set():
                     now = time.time()
 
@@ -1240,12 +1278,10 @@ class Collector:
                             self._auto_detect_tracked()
                             re_eval_at = now + 30
         except KeyboardInterrupt:
-            # User interrupted — exit cleanly; finally restores the terminal.
             pass
         finally:
             _stop_reader.set()
-            # Unblock the reader thread (stuck in sys.stdin.read(1)) so it
-            # sees the stop flag and exits.
+            # Wake the reader stuck in sys.stdin.read(1) so it sees the stop flag.
             try:
                 os.write(_fd, b"\x00")
             except OSError:
@@ -1254,7 +1290,6 @@ class Collector:
             termios.tcsetattr(_fd, termios.TCSADRAIN, _old_term)
 
     def _resolve_tracked_path(self, path: Path) -> Path | None:
-        """Tracked pool-space path for an observed frame, or None when out of scope."""
         return resolve_tracked(
             self.pool,
             path,
@@ -1284,12 +1319,10 @@ class Collector:
                 logger.info("  parse: not in data_path and no volume remap: %s", path_str[:80])
             return None
 
-        # Mark files that have ever been written — they're ineligible for move
         if "W" in event_type:
             self._written_paths.add(file_path)
             if self._verbose:
                 logger.info("  parse: W in event=%s → marked written: %s", event_type, file_path)
-            # Track write count for this PID
             ts = float(m.group("ts"))
             pid = int(m.group("pid"))
             proc = m.group("proc")
@@ -1297,7 +1330,6 @@ class Collector:
             s.write_count += 1
             s.last_seen = ts
             s.process_name = proc
-            # Track write count for this file
             branch_idx = self._resolve_branch(file_path)
             if branch_idx is not None:
                 acc = self._get_acc(file_path, branch_idx, ts)
@@ -1313,9 +1345,7 @@ class Collector:
 
         branch_idx = self._resolve_branch(file_path)
         if branch_idx is None:
-            # Path only exists through a symlink/mergerfs artifact — it has no
-            # real location on any branch, so it cannot be relocated. Drop it
-            # rather than attributing the read to a guessed branch.
+            # Symlink/mergerfs artifact with no real branch location: drop, don't guess.
             if self._verbose:
                 logger.info("  parse: no branch holds %s — dropped", file_path)
             return None
@@ -1330,7 +1360,6 @@ class Collector:
         )
 
     def _get_acc(self, path: Path, branch_idx: int, ts: float) -> FileAccumulator:
-        """Accumulator for ``path``, created on first sight."""
         try:
             return self._accumulators[path]
         except KeyError:
@@ -1350,10 +1379,8 @@ class Collector:
         sampler.record_event(event.branch_idx, (event.file_path, event.pid))
 
     def _charge(self, charges: dict[object, float]) -> None:
-        """Apply a closed window's bill, in seconds, to files and pids.
-
-        Runs on the sampler thread. Keys are ``(pool path, pid)`` because the
-        accumulator itself is not hashable.
+        """Apply a closed window's bill, in seconds, to files and pids;
+        runs on the sampler thread.
         """
         for key, seconds in charges.items():
             path, pid = key
@@ -1365,10 +1392,8 @@ class Collector:
                 stat.total_iowait_sec += seconds
 
     def _on_mmap(self, pid: int, addr: int, count: int) -> None:
-        """Merge an aggregated mmap page-fault window from the eBPF tracer.
-
-        Each fault counts as one read event for iowait fairness and per-file
-        accumulation, closing the gap for reads fanotify/fatrace cannot see.
+        """Merge an aggregated mmap page-fault window: each fault counts as
+        one read event, closing the gap for reads fatrace cannot see.
         """
         if count <= 0 or self._sampler is None:
             return
@@ -1399,7 +1424,6 @@ class Collector:
         self._sampler.record_event(branch_idx, (norm, pid), count)
 
     def _note_unresolved_mmap(self) -> None:
-        """Say so, once, when faults arrive that userspace cannot name."""
         self._mmap_unresolved += 1
         if self._mmap_unresolved != 1:
             return
@@ -1408,5 +1432,4 @@ class Collector:
         self._mmap_notice = reason
 
     def _resolve_branch(self, path: Path) -> int | None:
-        """Index of the branch holding ``path``, cached, or None when none does."""
         return branch_holding(self.pool, path, self._branch_for_path)

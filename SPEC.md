@@ -30,7 +30,7 @@ benchmarking is performed. No assumptions are made about hardware latency.
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                       dimergio CLI                           │
-│  dimergio watch --pool /mnt/games --pid 12345 --sudo        │
+│  dimergio watch --pool /mnt/games --pid 12345                │
 └─────────────────────────────────────────────────────────────┘
          │
          ├── __init__.py      Package version (0.1.1)
@@ -41,6 +41,7 @@ benchmarking is performed. No assumptions are made about hardware latency.
          │                    process tracking, branch marking, file selection
          ├── tui_keys.py      Key bindings, terminfo lookup, escape-sequence normalization
          ├── mmap.py          MmapWatcher: eBPF tracer plumbing for page-fault reads
+         ├── setup.py         Helper install: fatrace copy, tracer build, one setcap call
          ├── model.py         Data classes (Pool, Branch, ReadEvent, FileAccumulator,
          │                    PidStat, Candidate, MovePlan, MoveEntry) and byte formatting
          ├── mover.py         Copy, verify, rename, execute_move_plan()
@@ -52,8 +53,23 @@ benchmarking is performed. No assumptions are made about hardware latency.
 ### 3.1 Data Flow
 
 ```
-fatrace -f RW -u -t -p <pid>
-    │
+resolve fatrace                   ─── the capability copy at <package>/bin/fatrace
+    │                                first (default mode), compared with
+    │                                /usr/sbin/fatrace by size and date — a
+    │                                stale copy logs the re-install command and
+    │                                exits — then PATH, then /usr/sbin; --sudo
+    │                                (opt-in) spawns `sudo -n` with the user's
+    │                                own grant instead; the watch path never
+    │                                prompts, never runs sudo -v, never writes
+    │                                sudoers
+    ▼
+fatrace -f RW -u -t -t           ─── spawned and verified still working before
+    │                                the TUI starts: an early death, or a run
+    │                                whose fanotify marks were denied with
+    │                                EPERM (fatrace stays alive but traces
+    │                                nothing), logs fatrace's own error output
+    │                                and dimergio exits non-zero without
+    │                                starting the TUI
     ▼
 collector._parse_line()          ─── ReadEvent(timestamp, proc, pid, uid, event_type, file_path)
     │                                Also: PidStat.process_name (resolved from /proc/<pid>/comm)
@@ -147,17 +163,39 @@ Duplicate labels are disambiguated with an index suffix (e.g. `r1`, `r2`).
 
 ### 4.5 Volume path remapping
 
-fatrace reports paths through the btrfs volume mount (e.g. `/mnt/@/ssd_games/Data/...`),
-not the user-facing pool-relative path (`Data/...`). The collector builds a volume map
-from `/proc/mounts` to remap each fatrace path to a pool-relative path. This enables
-consistent file tracking across branches that use different mount layouts.
+fatrace reports the backing file's path, never the mergerfs path. On btrfs the
+kernel marks the whole filesystem through the mount whose root is the
+superblock root — the top-level subvolume mount, e.g.
+`/mnt/dev/HGST_r1/@/ai/Data/...`. Marks on subvolume mounts
+(`/mnt/@/r1_ai`) are refused with `Invalid cross-device link` (EXDEV) since
+Linux 6.8, because a subvolume carries a different fsid from its superblock
+root; the filesystem mark made through the volume mount still delivers events
+for every subvolume.
+
+The collector builds a volume map from `/proc/mounts` (branch subvolume →
+parent volume mount) and remaps each volume path to the pool-relative path
+(`Data/...`), so tracking is identical across branches and mount layouts. A
+btrfs pool therefore needs each filesystem's top-level subvolume mounted; with
+only subvolume mounts, no btrfs mark is possible and fatrace traces nothing.
 
 ## 5. Data Collection (collector.py)
 
 ### 5.1 Subprocess: fatrace
 
+The binary resolves in this order: the capability copy at
+`<package>/bin/fatrace` (default mode; compared with `/usr/sbin/fatrace` by
+size and date first — a mismatch exits before the TUI), then
+`PATH`, then `/usr/sbin/fatrace`. With `--sudo` the command is prefixed
+`sudo -n`.
+
+Startup rejects a dead run and the unprivileged degraded run: a fatrace that
+stays alive with its marks denied by `Operation not permitted` would trace
+nothing, so its errors are logged with the copy procedure and dimergio exits
+before the TUI. Per-mount refusals that still leave watches in place are not
+fatal — on btrfs, EXDEV for subvolume mounts is expected (Section 4.5).
+
 ```
-/usr/sbin/fatrace -f RW -u -t -t
+<fatrace> -f RW -u -t -t
 ```
 
 | Flag | Purpose |
@@ -170,9 +208,12 @@ There is no per-PID filter on the fatrace command. Scope comes from the UID
 filter plus the tracked-path rule, and `--pid` / `--process` only decide when to
 stop observing.
 
-Note: `-c` (only current mount) is NOT used — fanotify cannot watch FUSE/mergerfs
-mounts. Instead, fatrace runs against the raw btrfs volume mounts, and paths are
-remapped to pool-relative via the volume map (Section 4.5).
+Note: `-c` (only current mount) is NOT used — FUSE/mergerfs mounts report a
+zero fsid, so fanotify refuses a file-handle mark on them. Instead fatrace runs
+its default all-mounts mode: each btrfs filesystem is marked through its
+top-level subvolume mount, and per-subvolume marks are refused with EXDEV on
+Linux 6.8+, which is benign because the filesystem mark covers every subvolume.
+Paths are remapped to pool-relative via the volume map (Section 4.5).
 
 Output format (per line):
 
@@ -486,15 +527,33 @@ cancels).
 fanotify (and therefore fatrace) does not report accesses that happen through
 `mmap`, so a llama.cpp model load or an emulator loading assets leaves no trace
 in dimergio. A CO-RE eBPF tracer (`dimergio-mmap`, a kprobe on
-`filemap_fault`) counts page faults per `(pid, inode)` and streams aggregated
-windows (`<pid> <ino> <count>`) over stdin/stdout to the collector, which maps
-the inode back to a path via `/proc/<pid>/maps` (cached per pid) and folds each
-fault into the normal accumulation pipeline (per-file reads + iowait share,
-sampler event counts, PID stats).
+`handle_mm_fault`) counts page faults per `(pid, mapping start)` and streams
+aggregated windows (`<pid> <vm_start> <count>`) over stdin/stdout to the
+collector, which maps the address back to a path via `/proc/<pid>/maps`
+(cached per pid) and folds each fault into the normal accumulation pipeline
+(per-file reads + iowait share, sampler event counts, PID stats).
 
-The tracer is built from `src/dimergio/bpf` (C sources, Makefile) and installed
-on `PATH` as `dimergio-mmap`. `DIMERGIO_MMAP_BIN` overrides the lookup. Build
-products are not tracked in git.
+The hook sits at `handle_mm_fault`, not `filemap_fault`: a read fault tries
+`vm_ops->map_pages()` first and `filemap_map_pages()` serves a page-cache hit
+without calling `filemap_fault()`, so a deeper hook misses every re-read of an
+already cached file. The in-kernel filter keeps only watched PIDs, file-backed
+mappings (`vm_file` set) and non-write faults (`FAULT_FLAG_WRITE` clear).
+
+Startup follows the fatrace rule: with `--mmap-pid`, the tracer must print its
+`attached` line within a short grace window before the TUI starts. A load or
+attach failure, typically a missing capability, exits non-zero with the
+tracer's reason and the `dimergio setup` hint instead of opening a TUI whose
+mmap columns stay empty. Enabling a PID later from the TUI keeps the
+non-fatal notice.
+
+The tracer is built from the package's `bpf/` directory (C sources and
+Makefile, shipped as package data; no binary is packaged) and `make install`
+puts it in that package's `bin/` beside the fatrace copy — one
+dimergio-owned location, removed with an uninstall, nothing under
+`/usr/local/bin`. An editable install's `bpf/` is the checkout's, so
+`make -C src/dimergio/bpf install` and `make -C <package>/bpf install` are
+the same command there. Lookup order: `DIMERGIO_MMAP_BIN`, the package copy,
+then `PATH`. Build products are not tracked in git.
 
 Privileges: the tracer needs `cap_bpf` and `cap_perfmon`, not `cap_sys_admin`
 (5.8 and later semantics). fatrace needs `cap_sys_admin` for `fanotify_init`
@@ -758,7 +817,19 @@ Commands:
   status     Show migration state
   cleanup    Verify old migrations and clean up originals
   undo       Undo migrations
+  setup      Install the helper binaries and grant their capabilities
 ```
+
+`dimergio setup` is the helper lifecycle command. It copies
+`/usr/sbin/fatrace` into the package's `bin/` (preserving its date so the
+staleness check passes), builds `dimergio-mmap` from the package's `bpf/`
+sources when they are present (`--rebuild` forces it), and applies both
+capability sets in one `sudo sh -c '...'` call. In a terminal sudo prompts
+once; with no terminal it uses `sudo -n` and prints that line instead. It is
+idempotent.
+Binaries go to the package's `bin/` and tracer build artifacts stay in the
+package's `bpf/`, so a non-editable tool uninstall removes both with the
+package.
 
 ### 10.1 `dimergio watch`
 
@@ -771,8 +842,10 @@ Options:
   --process NAME        Auto-quit when this process exits (matches /proc/<pid>/cmdline)
   --pid N               Auto-quit when this PID exits
   --mmap-pid N          Watch mmap page-fault reads of this PID (repeatable)
-  --sudo                Run fatrace via sudo. With --no-sudo the fatrace binary
-                        needs cap_sys_admin (fanotify) and cap_dac_read_search
+  --sudo                Opt-in: run fatrace via `sudo -n` with your own
+                        passwordless grant [default: off]. By default fatrace
+                        runs directly from the capability copy, which needs
+                        cap_sys_admin (fanotify) and cap_dac_read_search
                         (open_by_handle_at, without it every event resolves to
                         "(deleted)" and is dropped)
   --iowait-interval N   I/O wait sampling interval in ms [default: 10]

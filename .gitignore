@@ -6,7 +6,8 @@ build/
 *.swp
 *.swo
 
-# eBPF build artifacts. The tracer is built from source and installed on PATH.
+# eBPF build artifacts. The tracer is built from source into the package's
+# own bin/, beside the fatrace capability copy.
 src/dimergio/bpf/vmlinux.h
 src/dimergio/bpf/*.bpf.o
 src/dimergio/bpf/*.skel.h

@@ -41,7 +41,6 @@ def _real_file(root: Path) -> Path:
     return real
 
 
-# ─── symlink display map (built once at startup, shortest wins) ─────
 def test_symlink_map_shortest_wins(tmp_path):
     real = _real_file(tmp_path)
     (tmp_path / "pool" / "alias1").mkdir(parents=True)
@@ -72,7 +71,6 @@ def test_symlink_map_disabled(tmp_path):
     assert c._symlink_map == {}
 
 
-# ─── display name resolution ────────────────────────────────────────
 def test_display_name_uses_symlink(tmp_path):
     real = _real_file(tmp_path)
     (tmp_path / "pool" / "models").mkdir(parents=True)
@@ -120,7 +118,6 @@ def test_accumulate_sets_display_name(tmp_path):
     assert acc.display_name == "models/M.bin"
 
 
-# ─── canonicalization ───────────────────────────────────────────────
 def test_canonicalize_symlink_to_real(tmp_path):
     real = _real_file(tmp_path)
     (tmp_path / "pool" / "models").mkdir(parents=True)
@@ -138,7 +135,6 @@ def test_canonicalize_outside_pool_returns_none(tmp_path):
     assert c._resolve_tracked_path(tmp_path / "pool" / "models" / "bad.bin") is None
 
 
-# ─── pool-space canonicalization with a subdir data_path ────────────
 def _subdir_pool(root: Path) -> Pool:
     for name in ("r1", "ssd", "pool", "pool/models"):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -188,7 +184,6 @@ def test_resolve_tracked_symlink_escape_outside_data(tmp_path):
     vol = tmp_path / "volroot" / "@" / "ai" / "huggingface" / "hub" / "models--x--GGUF" / "blobs" / "176a6a3f"
     canonical = c._resolve_tracked_path(vol)
     assert canonical == tmp_path / "pool" / "huggingface" / "hub" / "models--x--GGUF" / "blobs" / "176a6a3f"
-    # display name comes from the symlink
     assert canonical is not None
     assert c._display_name_for(canonical) == "Model.gguf"
 
@@ -236,7 +231,6 @@ def test_mover_dry_run_symlink_escape_blob(tmp_path, monkeypatch):
     assert total_bytes == 0
 
 
-# ─── branch resolution ──────────────────────────────────────────────
 def test_resolve_branch_none_when_unlocatable(tmp_path):
     _real_file(tmp_path)
 
@@ -258,7 +252,6 @@ def test_parse_line_drops_unresolvable_read(tmp_path):
     assert ev.branch_idx == 0
 
 
-# ─── move-time source resolution ────────────────────────────────────
 def test_mover_resolve_source_symlink(tmp_path):
     pool = _pool(tmp_path)
     real = tmp_path / "branch_b" / "data" / "real.bin"
@@ -279,13 +272,11 @@ def test_mover_resolve_source_missing_returns_unchanged(tmp_path):
     assert rel == Path("data/missing.bin")
 
 
-# ─── config ─────────────────────────────────────────────────────────
 def test_config_default_symlink_depth():
     from dimergio.config import DEFAULTS
 
     assert DEFAULTS["symlink_depth"] == 3
 
-# ─── shared pool-space helpers (single source for live and offline) ──
 def test_canonical_pool_path_maps_branch_to_pool_space(tmp_path):
     from dimergio.pool import canonical_pool_path
 
@@ -378,7 +369,6 @@ def test_offline_log_and_live_watch_track_the_same_symlink_escape(tmp_path):
     assert offline[live.file_path].branch_idx == live.branch_idx
 
 
-# ─── mmap faults fold into the same accumulator ─────────────────────
 def test_on_mmap_folds_faults_into_reads_and_iowait(tmp_path):
     _real_file(tmp_path)
     pool_path = tmp_path / "pool" / "data" / "real.bin"

@@ -1,27 +1,22 @@
 // SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
 /* dimergio mmap tracer — userspace half.
  *
- * Loads the CO-RE BPF program, attaches a kprobe to filemap_fault, and
- * drains the per-(pid, mapping) fault counters every sampling window, printing
- * one line per entry:
+ * Attaches a kprobe to handle_mm_fault and prints one line per drained entry
+ * each sampling window:
  *
  *     <pid> <vm_start> <count>
  *
- * The address is the start of the mapping the fault happened in; the collector
- * resolves it to a path through /proc/<pid>/maps.
+ * Commands on stdin (no respawn): +<pid>, -<pid>, i <ms>.
  *
- * Commands on stdin (no respawn needed):
- *     +<pid>      start tracing this pid
- *     -<pid>      stop tracing this pid (and clear its accumulated counts)
- *     i <ms>      change the sampling window in milliseconds
- *
- * Exits cleanly on SIGINT / SIGTERM.
+ * With --owner-pid N it exits once that process is gone, so running under
+ * sudo (where the tracer's parent is sudo, not dimergio) cannot outlive it.
  */
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -48,7 +43,9 @@ static void set_pid(struct mmap_tracer_bpf *skel, __u32 pid, int on)
     struct bpf_map *map = skel->maps.enabled_pids;
     if (on) {
         __u8 one = 1;
-        bpf_map__update_elem(map, &pid, sizeof(pid), &one, sizeof(one), BPF_ANY);
+        if (bpf_map__update_elem(map, &pid, sizeof(pid), &one, sizeof(one), BPF_ANY))
+            fprintf(stderr, "mmap_tracer: failed to enable pid %u: %s\n",
+                    pid, strerror(errno));
     } else {
         bpf_map__delete_elem(map, &pid, sizeof(pid), 0);
     }
@@ -70,21 +67,20 @@ static void clear_pid(struct mmap_tracer_bpf *skel, __u32 pid)
     }
 }
 
-/* Read the aggregated counters, emit non-zero entries, reset them to zero. */
 static void dump_faults(struct mmap_tracer_bpf *skel)
 {
     struct bpf_map *map = skel->maps.faults;
     struct fault_key key, next;
     int err = bpf_map__get_next_key(map, NULL, &key, sizeof(key));
     while (err == 0) {
+        /* Fetch the successor before deleting, for the same reason as
+         * clear_pid: a deleted key restarts the scan. */
+        err = bpf_map__get_next_key(map, &key, &next, sizeof(next));
         __u64 value = 0;
-        if (bpf_map__lookup_elem(map, &key, sizeof(key), &value, sizeof(value), 0) == 0 && value > 0) {
-            __u64 zero = 0;
-            bpf_map__update_elem(map, &key, sizeof(key), &zero, sizeof(zero), BPF_EXIST);
+        if (bpf_map__lookup_elem(map, &key, sizeof(key), &value, sizeof(value), 0) == 0 && value > 0)
             printf("%u %llu %llu\n",
                    key.pid, (unsigned long long)key.addr, (unsigned long long)value);
-        }
-        err = bpf_map__get_next_key(map, &key, &next, sizeof(key));
+        bpf_map__delete_elem(map, &key, sizeof(key), 0);
         key = next;
     }
     fflush(stdout);
@@ -94,6 +90,7 @@ int main(int argc, char **argv)
 {
     struct mmap_tracer_bpf *skel = NULL;
     long interval_ms = 10;
+    pid_t owner_pid = 0;
     __u32 initial_pids[1024];
     int n_initial = 0;
     int stdin_open = 1;
@@ -102,12 +99,14 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--interval-ms") == 0 && i + 1 < argc) {
             interval_ms = atol(argv[++i]);
+        } else if (strcmp(argv[i], "--owner-pid") == 0 && i + 1 < argc) {
+            owner_pid = (pid_t)atoi(argv[++i]);
         } else if (strcmp(argv[i], "--pid") == 0 && i + 1 < argc) {
             if (n_initial < 1024)
                 initial_pids[n_initial++] = (__u32)atoi(argv[++i]);
         } else if (strcmp(argv[i], "--help") == 0) {
             fprintf(stderr,
-                    "usage: mmap_tracer [--interval-ms N] [--pid N]...\n");
+                    "usage: mmap_tracer [--interval-ms N] [--owner-pid N] [--pid N]...\n");
             return 0;
         }
     }
@@ -116,6 +115,10 @@ int main(int argc, char **argv)
 
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
+    pid_t parent = getppid();
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    if (getppid() != parent)
+        return 1;
 
     skel = mmap_tracer_bpf__open();
     if (!skel) {
@@ -137,14 +140,15 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
-    fprintf(stderr, "mmap_tracer: attached filemap_fault (interval %ld ms)\n", interval_ms);
+    fprintf(stderr, "mmap_tracer: attached handle_mm_fault (interval %ld ms)\n", interval_ms);
     fflush(stderr);
 
     while (!g_stop) {
         fd_set rfds;
         struct timeval tv;
         FD_ZERO(&rfds);
-        FD_SET(STDIN_FILENO, &rfds);
+        if (stdin_open)
+            FD_SET(STDIN_FILENO, &rfds);
         tv.tv_sec = interval_ms / 1000;
         tv.tv_usec = (interval_ms % 1000) * 1000;
 
@@ -164,6 +168,8 @@ int main(int argc, char **argv)
                 interval_ms = ms;
             }
         }
+        if (owner_pid > 0 && kill(owner_pid, 0) == -1 && errno == ESRCH)
+            break;
         dump_faults(skel);
     }
 

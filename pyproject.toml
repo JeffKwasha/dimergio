@@ -1,7 +1,14 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "dimergio"
 version = "0.1.1"
 description = "Smart file redistribution for mergerfs pools based on read observation"
+readme = "README.md"
+license = "LicenseRef-BSD-3-Clause-Exclusion"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "rich>=13.0",

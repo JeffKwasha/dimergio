@@ -35,30 +35,134 @@ from actual observation.
 - `fatrace` — file access tracing (full paths, UID filtering)
 - `mergerfs` — FUSE pool with at least two branches
 - Python **≥3.10** with `rich` library
-- `clang` + `bpftool` — only to build the optional mmap tracer
+- `clang`, `bpftool`, `pkg-config` and the libbpf/elf/zlib/zstd headers — only
+  to build the optional mmap tracer
 
 ## Install
 
-```bash
-uv pip install -e .
-```
-
-The optional mmap tracer is built from source and installed on `PATH`. Skip it
-if you only need fatrace reads; dimergio runs without it.
+From the repository:
 
 ```bash
-make -C src/dimergio/bpf
-sudo make -C src/dimergio/bpf install
+uv tool install git+https://github.com/JeffKwasha/dimergio
 ```
 
-Set `DIMERGIO_MMAP_BIN` to use a tracer that is somewhere else on disk.
+From a checkout:
+
+```bash
+uv tool install .
+```
+
+Dimergio's helper binaries — the fatrace capability copy and the optional
+`dimergio-mmap` tracer — live in the package's `bin/`; an editable install
+puts that inside the checkout (`src/dimergio/bin/`). Without an editable
+install, `uv tool uninstall dimergio` deletes the whole tool environment and
+an upgrade installs a fresh package tree, so the binaries go with it and
+dimergio prints the setup commands again the next time they are missing. An
+editable install keeps them in the checkout, where uninstall and upgrade
+leave them alone; delete `src/dimergio/bin/` yourself if you want them gone.
+A venv-level uninstall (`uv pip uninstall`, `pip uninstall`) removes only the
+package's recorded files and likewise leaves `dimergio/bin/` behind.
+
+After installing, one command prepares the privileged helpers:
+
+```bash
+dimergio setup
+```
+
+It copies the fatrace binary into the package's `bin/`, builds `dimergio-mmap`
+from the packaged `bpf/` sources when they are present (`--rebuild` forces it),
+and applies both capability sets with one `sudo sh -c '...'` call. In a
+terminal sudo asks for your password once. With no terminal (a script or a
+pipe) it uses `sudo -n` and prints that line instead of prompting. Re-running
+it is safe. The binaries land in the package's
+`bin/`; the tracer's build artifacts stay in the package's `bpf/`, so a
+non-editable tool uninstall removes both with the package.
+
+The optional mmap tracer is built from source. Skip it if you only need
+fatrace reads; dimergio runs without it. The wheel ships the tracer's `bpf/`
+sources but no binary, so build it from the package that is actually
+imported — for a normal tool install that is the copy under the tool
+environment, not your checkout:
+
+```bash
+make -C "<package>/bpf" install
+```
+
+`<package>` is the directory holding dimergio's `__init__.py`; dimergio names
+the exact path when the tracer is missing. An editable install
+(`uv tool install -e .`) keeps the package in the checkout, so
+`make -C src/dimergio/bpf install` is the same command there.
+
+`make install` builds the tracer and places it beside the fatrace copy —
+nothing in `/usr/local/bin`, no sudo — then prints the `setcap` command to
+run. Set `DIMERGIO_MMAP_BIN` to use a tracer that is somewhere else on disk.
+
+For developers working on dimergio itself, install the checkout editable so
+the package, its `bpf/` sources and its `bin/` stay in one place:
+
+```bash
+uv tool install -e .
+```
+
+### fatrace
+
+fatrace is a runtime dependency, not something dimergio ships:
+[martinpitt/fatrace](https://github.com/martinpitt/fatrace), GPL-3.0, in the
+same class as mergerfs. Install the distro package — it is the source of the
+capability copy and works directly when run as root:
+
+```bash
+sudo apt install fatrace
+```
+
+Then make the capability copy inside the installed package's `bin/` — off
+every global PATH. dimergio prints these commands with your install's exact
+path whenever a run needs the copy and does not have it:
+
+```bash
+mkdir -p <package>/bin
+cp --reflink=auto -p /usr/sbin/fatrace <package>/bin/fatrace
+chmod 0750 <package>/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep <package>/bin/fatrace
+```
+
+Only `setcap` needs sudo. `cp --reflink=auto` shares blocks where source and
+destination are on the same filesystem and copies otherwise (the file is
+~31 KB), and `-p` carries the system binary's modification date over — the
+staleness check compares size and date, so a copy without `-p` would be
+refused as out of date the moment it is made. Before the TUI starts, dimergio
+compares the copy with `/usr/sbin/fatrace`: when an apt upgrade has moved the
+system binary on, size or date no longer match, and dimergio logs the
+difference plus the re-install command above and exits.
+
+A from-source build is an alternative to the copy, not an addition: put the
+build on `PATH` (e.g. `~/.local/bin`) and do not create the copy — when a
+copy exists it takes precedence. Pinning a commit also picks fatrace's fixes
+ahead of its roughly yearly releases. The existing pin was built 2026-11-16
+from upstream main `46fbb7e`, 19 commits past 0.19.1 — first built to check
+fatrace's duplicate-`-t` timestamp semantics against the source rather than a
+stale man page:
+
+```bash
+git clone https://github.com/martinpitt/fatrace
+git -C fatrace checkout 46fbb7e   # the pin; update it deliberately
+make -C fatrace
+install -m 0750 fatrace/fatrace ~/.local/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep ~/.local/bin/fatrace
+```
+
+Debug symbols are incidental, not a requirement: upstream's Makefile compiles
+with `-g` and nothing strips the result, while Debian's packaging runs
+`dh_strip`. dimergio never reads the symbols — `strip fatrace` before
+installing if you want the smaller binary, and keep them only for gdb
+backtraces of a crashing fatrace.
 
 ## Workflow
 
 **1. Observe** — run your program through dimergio:
 
 ```bash
-dimergio watch --pool /mnt/pool --data /mnt/pool/Data --pid 12345 --sudo
+dimergio watch --pool /mnt/pool --data /mnt/pool/Data --pid 12345
 ```
 
 dimergio spawns `fatrace -f RW -u -t -t`, samples `io_ticks` from
@@ -90,14 +194,19 @@ the PREVIEW panel (or `q` to quit).
 **Watching mmap readers.** Programs that load files with `mmap` (llama.cpp
 model loaders, many emulators, data loaders) never show up in fatrace — the
 kernel's fanotify API does not report mmap accesses. dimergio detects them
-with a small eBPF tracer (`dimergio-mmap`, a CO-RE `filemap_fault` kprobe that
-counts page faults per PID/inode). Press `m` to scan for candidate PIDs; the
-scan also moves focus to the process list. `Enter` on a process toggles
-watching its mmap faults; watched faults are folded into the same per-file
-iowait/read ranking as fatrace reads. `Tab` or `End` returns focus to the file
-list. You can start a PID under watch directly with `--mmap-pid N` (repeatable).
+with a small eBPF tracer (`dimergio-mmap`, a CO-RE `handle_mm_fault` kprobe
+that counts file-backed page faults per PID and mapping address). Press `m` to
+scan for
+candidate PIDs; the scan also moves focus to the process list. `Enter` on a
+process toggles watching its mmap faults; watched faults are folded into the
+same per-file iowait/read ranking as fatrace reads. `Tab` or `End` returns
+focus to the file list. You can start a PID under watch directly with
+`--mmap-pid N` (repeatable).
 Without the tracer, mmap detection degrades to a no-op: `m` still lists
-candidates and `Enter` reports why it cannot watch them.
+candidates and `Enter` reports why it cannot watch them. When `--mmap-pid`
+is given, the tracer must attach before the TUI starts: a load or attach
+failure, usually a missing `setcap`, prints the tracer's reason and the
+`dimergio setup` hint, then exits.
 
 Faults are matched to files by the start address of the mapping they happened
 in, looked up in `/proc/<pid>/maps`. That indirection is what makes the pool
@@ -172,7 +281,7 @@ Commands:
 | `--data PATH` | pool root | Restrict tracking to files under this directory |
 | `--pid N` | — | Auto-stop when PID N exits |
 | `--process NAME` | — | Auto-stop when process NAME stops reading |
-| `--sudo` | on | Run fatrace via sudo; `--no-sudo` needs capabilities on the fatrace binary |
+| `--sudo` | off | Opt-in: run fatrace via `sudo -n` (bring your own passwordless grant); default runs directly with file capabilities |
 | `--iowait-interval N` | 10 | I/O wait sampling interval in ms |
 | `--verify` | — | SHA256-verify each file after copy |
 | `--no-interactive` | — | Headless mode (no TUI) |
@@ -276,11 +385,12 @@ Missing keys are filled from defaults — you only need to list overrides.
 
 ## Permissions
 
-fatrace needs privilege. Run dimergio with `--sudo` and a sudoers rule, or
-give the fatrace binary two file capabilities and pass `--no-sudo`:
+fatrace needs privilege. By default dimergio spawns it directly, so the
+privilege is either root or file capabilities on the capability copy that
+Install shows how to make next to the dimergio package:
 
 ```bash
-sudo setcap cap_sys_admin,cap_dac_read_search+ep /usr/local/bin/fatrace
+sudo setcap cap_sys_admin,cap_dac_read_search+ep <package>/bin/fatrace
 ```
 
 `cap_sys_admin` lets fanotify start. `cap_dac_read_search` lets modern fatrace
@@ -288,13 +398,48 @@ turn an event handle back into a path through `open_by_handle_at`. With only
 the first, every event prints `(deleted)` and dimergio drops it, because the
 parser needs a path.
 
-The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep /usr/local/bin/dimergio-mmap`.
+On btrfs, mount each filesystem's top-level subvolume (subvolume id 5) as well
+as the subvolumes you use. Since Linux 6.8 fanotify refuses a mark on a
+subvolume mount (`Invalid cross-device link`), so fatrace prints that error for
+every subvolume mount and watches the filesystem through the volume mount
+instead; those errors are harmless, and events from all subvolumes still
+arrive. With only subvolume mounts, no btrfs mark can be made and nothing is
+traced.
+
+The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep <package>/bin/dimergio-mmap`
+(the path `make install` prints).
 `cap_sys_admin` is unnecessary on 6.1 and later. Keep both binaries at mode
 `0750` so the capability is not offered to every user on the machine, and
 re-apply the capability after any copy, `chown`, or rebuild: the kernel strips
 `security.capability` from a new inode by design.
 
-The tool checks for cached sudo credentials before starting the TUI.
+Never put those capabilities on the distro binary: `/usr/sbin/fatrace` is mode
+`0755`, and file capabilities live on the inode, so every account that can
+execute it runs it with `cap_sys_admin` (near-root) and `cap_dac_read_search`
+(system-wide file-access monitoring of everyone's files). That is the reason
+for the `0750` rule — a capability binary must not be world-executable. A
+package-owned file is a poor host for another reason: an apt upgrade replaces
+the inode and the capability goes with it, so it must be re-applied after
+every upgrade. That is why dimergio's copy lives in its own package
+directory, off every PATH: mode `0750` there keeps the capability from being
+offered to every user on the machine.
+
+The watch path never prompts for a password, never runs `sudo -v`, and never
+modifies sudoers itself. `dimergio setup` is the one exception: run in a
+terminal, it lets sudo ask once for the two `setcap` calls. In the default
+mode the spawn of fatrace is the
+permission check: a capability copy whose size or date no longer matches
+`/usr/sbin/fatrace` is refused before fatrace starts, and an unprivileged run
+either kills fatrace at startup or leaves it alive with every fanotify mark
+denied by `Operation not permitted` — tracing nothing — in which case dimergio
+logs fatrace's own errors plus the copy-pasteable fix and exits without
+starting the TUI.
+
+`--sudo` is the opt-in variant for users who maintain their own passwordless
+sudo rule for fatrace. It spawns `sudo -n fatrace` (non-interactive — an
+interactive prompt while the TUI owns the tty can never be answered) and, if
+sudo declines, logs the error plus the capability-copy procedure — the default
+path — and exits. dimergio never prints a sudoers command for you to paste.
 
 The **target branch** must be writable by your user (or by root if
 using `--sudo`).
@@ -311,11 +456,13 @@ Branches are classified into speed tiers (nvme, ssd, hdd) based on
 the rotational flag and device name prefix. Short labels are derived
 from the last path component with common suffixes stripped.
 
-Fatrace runs against raw btrfs volume mounts (not FUSE), and paths
-are remapped to pool-relative via the volume map. One resolver in
-`pool.py` does this for the live TUI and for `--from-log`, so both track the
-same files. Symlinks are resolved to the real file, and a file is tracked when
-it lives under the data path or is reachable through a symlink there.
+Fatrace marks each btrfs filesystem through its top-level subvolume mount (not
+FUSE), and the paths it reports arrive through that volume mount — for example
+`/mnt/dev/HGST_r1/@/ai/models/x.gguf` — then get remapped to pool-relative via
+the volume map. One resolver in `pool.py` does this for the live TUI and for
+`--from-log`, so both track the same files. Symlinks are resolved to the real
+file, and a file is tracked when it lives under the data path or is reachable
+through a symlink there.
 
 Branches that share a set of block devices (one btrfs pool) also share an
 **IO domain**: their `io_ticks` are summed before the per-event share is
@@ -381,3 +528,11 @@ BROWSE mode ────────────────────── B
   inotify watches.
 - **automatic balancing?** — The user always reviews and confirms
   migrations. dimergio is an assistant, not an autonomous balancer.
+
+## License
+
+BSD-3-Clause with an Anthropic exclusion. See [LICENSE](LICENSE).
+
+## Attribution
+
+Nothing authored by, generated with, or paid for by Anthropic can contribute to this repository.

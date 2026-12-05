@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 /* dimergio mmap tracer — BPF half.
  *
- * Counts mmap(2) page-fault reads per (pid, mapping start) so dimergio can
- * notice model / data loads that fanotify (and therefore fatrace) never
- * reports: the kernel does not emit fanotify events for accesses that happen
- * through mmap page faults.
+ * Counts mmap(2) page-fault reads per (pid, mapping start); fanotify emits
+ * nothing for those accesses. Key on the address, not the inode: mergerfs
+ * faults on the backing file, whose inode never matches the FUSE inode.
  *
- * The hot path is deliberately tiny: one hash lookup on the enabled-pid
- * filter map plus one counter increment. No path string resolution happens
- * in-kernel; the mapping start is looked up in /proc/<pid>/maps by userspace.
+ * Hook handle_mm_fault, not filemap_fault: do_read_fault() tries
+ * vm_ops->map_pages() first and filemap_map_pages() serves a page-cache hit
+ * without ever calling filemap_fault(), so a fault hook one level deeper
+ * misses every re-read of an already cached file.
  *
- * The key is the mapping's start address rather than the file's inode because
- * inodes are per-filesystem: a file mapped through mergerfs faults on its
- * backing file, whose inode never matches the FUSE inode userspace can see.
+ * Hot path: one filter-map lookup plus one counter increment; no path
+ * resolution in-kernel (userspace maps the address via /proc/<pid>/maps).
  */
 #include "vmlinux.h"
 
@@ -21,8 +20,7 @@
 
 char LICENSE[] SEC("license") = "GPL";
 
-/* Pids currently being traced.  A fault from any other pid is ignored, so
- * the kernel-side filter keeps the userspace dump small and cheap. */
+/* Pids being traced; faults from any other pid are filtered in-kernel. */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 4096);
@@ -30,8 +28,6 @@ struct {
     __type(value, __u8);
 } enabled_pids SEC(".maps");
 
-/* Per (pid, mapping start) page-fault counters, drained by the userspace loop
- * each sampling window. */
 struct fault_key {
     __u32 pid;
     __u64 addr;
@@ -44,18 +40,20 @@ struct {
     __type(value, __u64);
 } faults SEC(".maps");
 
-SEC("kprobe/filemap_fault")
-int BPF_KPROBE(trace_filemap_fault, struct vm_fault *vmf)
+SEC("kprobe/handle_mm_fault")
+int BPF_KPROBE(trace_mmap_fault, struct vm_area_struct *vma,
+               unsigned long address, unsigned int flags)
 {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
     if (!bpf_map_lookup_elem(&enabled_pids, &pid))
         return 0;
+    if (flags & FAULT_FLAG_WRITE)
+        return 0;
 
-    struct vm_area_struct *vma = NULL;
+    struct file *file = NULL;
     unsigned long addr = 0;
-
-    bpf_probe_read_kernel(&vma, sizeof(vma), &vmf->vma);
-    if (!vma)
+    bpf_probe_read_kernel(&file, sizeof(file), &vma->vm_file);
+    if (!file)
         return 0;
     bpf_probe_read_kernel(&addr, sizeof(addr), &vma->vm_start);
     if (!addr)

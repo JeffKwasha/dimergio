@@ -8,11 +8,15 @@ tracer subprocess protocol — without needing a real kernel.
 
 import io
 import os
+import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import pytest
 
 import dimergio.mmap as mm
 from dimergio.mmap import MmapWatcher
@@ -22,7 +26,6 @@ def _watcher(binary: str | None = None) -> MmapWatcher:
     return MmapWatcher(path_ok=lambda p: True, binary=binary)
 
 
-# ─── candidate scan ────────────────────────────────────────────────
 def test_scan_filters_and_sorts(monkeypatch):
     w = _watcher()
     monkeypatch.setattr(os, "listdir", lambda _: ["100", "101", "999", "x"])
@@ -69,13 +72,11 @@ def test_has_mapping_under_data():
     other = "7f..-7f.. r--p 00000000 00:1f 1001 /pool/other/x.bin\n"
     with mock.patch("builtins.open", return_value=io.StringIO(other)):
         assert not w._has_mapping_under_data(123)
-    # (deleted) mappings are ignored entirely.
     deleted = "7f..-7f.. r--p 00000000 00:1f 1001 /pool/data/model.bin (deleted)\n"
     with mock.patch("builtins.open", return_value=io.StringIO(deleted)):
         assert not w._has_mapping_under_data(123)
 
 
-# ─── mapping address → path resolution ─────────────────────────────
 def test_build_addr_map_skips_deleted():
     w = _watcher()
     maps = (
@@ -138,11 +139,11 @@ def _blocking_proc() -> tuple[mock.MagicMock, threading.Event]:
     fake_proc = mock.MagicMock()
     fake_proc.stdout = lines()
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     fake_proc.terminate.side_effect = stop.set
     return fake_proc, stop
 
 
-# ─── tracer subprocess protocol ────────────────────────────────────
 def test_enable_streams_events():
     w = _watcher(binary="/nonexistent/dimergio-mmap")
     received: list[tuple[int, int, int]] = []
@@ -153,12 +154,12 @@ def test_enable_streams_events():
     fake_proc = mock.MagicMock()
     fake_proc.stdout = io.BytesIO(b"101 42 3\n102 43 7\ngarbage line\n100 44 2\n")
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     with mock.patch("dimergio.mmap.subprocess.Popen", return_value=fake_proc):
         assert w.enable(101, on_event)
     assert w._thread is not None
     w._thread.join(timeout=2)
     assert received == [(101, 42, 3), (102, 43, 7), (100, 44, 2)]
-    # Reader thread clears the stale proc ref on exit.
     assert w._proc is None
 
 
@@ -207,7 +208,6 @@ def test_set_interval_sends_i_command():
     w.stop()
 
 
-# ─── tracer must never touch the TUI's terminal ─────────────────────
 def test_tracer_detaches_from_controlling_terminal(monkeypatch):
     """The tracer child must be setid()'d so a (sudo) child can never read
     /dev/tty or restore termios over the TUI's raw mode — the regression
@@ -216,6 +216,7 @@ def test_tracer_detaches_from_controlling_terminal(monkeypatch):
     fake_proc = mock.MagicMock()
     fake_proc.stdout = io.BytesIO(b"")
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     with mock.patch("dimergio.mmap.subprocess.Popen", return_value=fake_proc) as popen:
         assert w.enable(101, lambda *a: None)
     kwargs = popen.call_args.kwargs
@@ -242,15 +243,30 @@ def test_tracer_sudo_runs_passwordless_and_detached(monkeypatch):
     fake_proc = mock.MagicMock()
     fake_proc.stdout = io.BytesIO(b"")
     fake_proc.stdin = io.BytesIO()
+    fake_proc.stderr = io.BytesIO(b"mmap_tracer: attached handle_mm_fault (test)\n")
     popen = mock.MagicMock(return_value=fake_proc)
     monkeypatch.setattr(mm.subprocess, "Popen", popen)
     w = MmapWatcher(path_ok=lambda p: True, binary="/fake", use_sudo=True)
     assert w.enable(101, lambda *a: None) is True
-    assert popen.call_args.args[0] == ["sudo", "/fake", "--interval-ms", "10"]
+    assert popen.call_args.args[0] == [
+        "sudo", "/fake", "--interval-ms", "10", "--owner-pid", str(os.getpid())
+    ]
     assert popen.call_args.kwargs.get("start_new_session") is True
 
 
-# ─── CLI: bare `dimergio` must still expose watch defaults ─────────
+def test_tracer_enable_failure_reaches_last_error():
+    seen = []
+    w = MmapWatcher(path_ok=lambda p: True, binary="/fake", on_failure=seen.append)
+    proc = SimpleNamespace(
+        stderr=io.BytesIO(b"mmap_tracer: failed to enable pid 42: Invalid argument\n")
+    )
+
+    w._drain_stderr(proc)
+
+    assert "failed to enable pid 42" in (w.last_error or "")
+    assert seen and "failed to enable pid 42" in seen[0]
+
+
 def test_parser_no_args_exposes_mmap_pid():
     """`dimergio` with no subcommand runs cmd_watch, so every watch default
     must exist on the namespace (set via parser.set_defaults). Regression for
@@ -288,12 +304,11 @@ def test_send_writes_bytes_to_the_tracer():
 
 def test_watcher_runs_the_tracer_and_reports_faults(tmp_path):
     """End to end over a real child process: start, command, events, stop."""
-    import time
-
     tracer = tmp_path / "fake-tracer"
     tracer.write_text(
         "#!/usr/bin/env python3\n"
         "import sys\n"
+        "print('mmap_tracer: attached handle_mm_fault (test)', file=sys.stderr, flush=True)\n"
         "for line in sys.stdin:\n"
         "    if line.startswith('+'):\n"
         "        pid = line[1:].strip()\n"
@@ -315,7 +330,6 @@ def test_watcher_runs_the_tracer_and_reports_faults(tmp_path):
     assert events and events[0] == (1234, 4242, 7)
 
 
-# ─── a tracer that dies must be reported with its reason ────────────
 def _script(tmp_path, name, body):
     path = tmp_path / name
     path.write_text("#!/usr/bin/env python3\n" + body)
@@ -338,11 +352,7 @@ def test_tracer_death_is_reported_with_its_reason(tmp_path, caplog):
         on_failure=failures.append,
     )
     try:
-        assert w.enable(101, lambda *a: None)
-        for _ in range(200):
-            if failures:
-                break
-            time.sleep(0.01)
+        assert w.enable(101, lambda *a: None) is False
     finally:
         w.stop()
 
@@ -361,6 +371,7 @@ def test_requested_stop_is_not_a_failure(tmp_path):
         tmp_path,
         "healthy-tracer",
         "import sys\nimport time\n"
+        "print('mmap_tracer: attached handle_mm_fault (test)', file=sys.stderr, flush=True)\n"
         "for line in sys.stdin:\n"
         "    pass\n",
     )
@@ -372,12 +383,63 @@ def test_requested_stop_is_not_a_failure(tmp_path):
     assert failures == []
 
 
-def test_missing_tracer_says_how_to_build_it(monkeypatch):
+def test_missing_tracer_says_how_to_build_it(monkeypatch, tmp_path):
     monkeypatch.delenv("DIMERGIO_MMAP_BIN", raising=False)
+    monkeypatch.setattr(mm, "_PACKAGE_BIN", tmp_path)
     monkeypatch.setattr(mm.shutil, "which", lambda name: None)
     w = MmapWatcher(path_ok=lambda p: True)
     assert w.enable(101, lambda *a: None) is False
-    assert "make -C src/dimergio/bpf" in (w.last_error or "")
+    assert f"make -C {tmp_path.parent / 'bpf'} install" in (w.last_error or "")
+
+
+def test_package_bin_wins_over_path(monkeypatch, tmp_path):
+    tracer = _script(tmp_path, "dimergio-mmap", "import time\n")
+    monkeypatch.delenv("DIMERGIO_MMAP_BIN", raising=False)
+    monkeypatch.setattr(mm, "_PACKAGE_BIN", tmp_path)
+    monkeypatch.setattr(mm.shutil, "which", lambda name: "/usr/local/bin/dimergio-mmap")
+    w = MmapWatcher(path_ok=lambda p: True)
+    assert w._find_binary() == str(tracer)
+
+
+def test_env_override_wins_over_package_bin(monkeypatch, tmp_path):
+    tracer = _script(tmp_path, "elsewhere", "import time\n")
+    package_tracer = _script(tmp_path, "dimergio-mmap", "import time\n")
+    monkeypatch.setenv("DIMERGIO_MMAP_BIN", str(tracer))
+    monkeypatch.setattr(mm, "_PACKAGE_BIN", tmp_path)
+    w = MmapWatcher(path_ok=lambda p: True)
+    assert w._find_binary() == str(tracer)
+    assert package_tracer != tracer
+
+
+def test_make_install_writes_into_the_package_bin(tmp_path):
+    if shutil.which("make") is None:
+        pytest.skip("make not installed")
+    bpf = Path(mm.__file__).resolve().parent / "bpf"
+    work = tmp_path / "bpf"
+    work.mkdir()
+    for name in ("Makefile", "mmap_tracer.c", "mmap_tracer.bpf.c"):
+        shutil.copy(bpf / name, work / name)
+    fake_btf = tmp_path / "vmlinux"
+    fake_btf.touch()
+    for name in ("vmlinux.h", "mmap_tracer.bpf.o", "mmap_tracer.skel.h", "dimergio-mmap"):
+        (work / name).touch()
+
+    def run(*args):
+        return subprocess.run(
+            ["make", "-n", "-C", str(work), f"VMLINUX={fake_btf}", *args],
+            capture_output=True,
+            text=True,
+        )
+
+    install = run("install")
+    assert install.returncode == 0, install.stderr
+    assert f"install -m 0750 dimergio-mmap {work.parent}/bin/dimergio-mmap" in install.stdout
+    assert "/usr/local" not in install.stdout
+    sudo_lines = [line for line in install.stdout.splitlines() if "sudo" in line]
+    assert sudo_lines and all("echo" in line for line in sudo_lines)
+    uninstall = run("uninstall")
+    assert uninstall.returncode == 0, uninstall.stderr
+    assert f"rm -f {work.parent}/bin/dimergio-mmap" in uninstall.stdout
 
 
 def test_root_refuses_a_writable_tracer(monkeypatch, tmp_path):
