@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -106,6 +107,10 @@ int main(int argc, char **argv)
 
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
+    pid_t parent = getppid();
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    if (getppid() != parent)
+        return 1;
 
     skel = mmap_tracer_bpf__open();
     if (!skel) {
@@ -134,7 +139,8 @@ int main(int argc, char **argv)
         fd_set rfds;
         struct timeval tv;
         FD_ZERO(&rfds);
-        FD_SET(STDIN_FILENO, &rfds);
+        if (stdin_open)
+            FD_SET(STDIN_FILENO, &rfds);
         tv.tv_sec = interval_ms / 1000;
         tv.tv_usec = (interval_ms % 1000) * 1000;
 
