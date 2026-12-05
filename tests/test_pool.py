@@ -265,7 +265,10 @@ def test_tier_segment_columns_align():
     def plain(seg):
         return re.sub(r"\[/?[a-z]+\]", "", seg)
 
-    # Values end in the same column for every branch, on both rows.
+    # Labels right-align to the widest label; values end in the same
+    # column for every branch, on both rows.
+    for seg, label in zip(reads, labels):
+        assert plain(seg).index(label) == width - len(label)
     assert {plain(seg).index("0 (") for seg in reads} == {width + 1 + 5}
     assert {plain(seg).index("s (") for seg in iowait} == {width + 1 + 5}
     # Percentages start in the same column on both rows.

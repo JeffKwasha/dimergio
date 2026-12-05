@@ -249,8 +249,12 @@ def _print_copy_command(file, lead: str) -> None:
 
 
 def _tier_segment(label: str, label_width: int, value: str, value_width: int, pct: float, color: str) -> str:
-    """One branch segment of a tier line, column-aligned by format widths."""
-    return f"[{color}]{label:<{label_width}} {value:>{value_width}} ({pct:>3.0f}%)[/{color}]"
+    """One branch segment of a tier line, column-aligned by format widths.
+
+    Labels right-align to the widest label so every branch's label edge
+    and value sit in the same columns.
+    """
+    return f"[{color}]{label:>{label_width}} {value:>{value_width}} ({pct:>3.0f}%)[/{color}]"
 
 
 def _next_eligible_target(branches, source_idx: int, current_idx: int | None) -> int | None:
