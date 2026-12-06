@@ -397,6 +397,10 @@ Missing keys are filled from defaults — you only need to list overrides.
 - Originals are **renamed** (prefixed), **never deleted**, until you
   explicitly confirm via `dimergio cleanup`.
 - Every copy is verified by **size** before the original is renamed.
+- Copies preserve the original's mode, timestamps, and ownership
+  (chown'd to the source uid/gid after copying), so a move made as
+  root still lands owned by the original owner, as much like a move
+  as the filesystem allows.
 - Pass `--verify` for full SHA256 verification — stops the process and
   preserves both copies on mismatch.
 - Non-verify errors (disk full, permission denied) skip the file and

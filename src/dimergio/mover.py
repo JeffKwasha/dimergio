@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,20 @@ from .state import StateManager
 
 class VerifyError(OSError):
     """SHA256 verification of a copied file failed."""
+
+
+def _chown_like(src: Path, dst: Path) -> None:
+    """Best-effort ownership clone: dst takes src's uid/gid.
+
+    As root this always lands; unprivileged it succeeds for the
+    caller's own uid and any group they belong to, and is ignored
+    otherwise. Mode and timestamps already arrive via copy2.
+    """
+    st = src.stat()
+    try:
+        os.chown(dst, st.st_uid, st.st_gid)
+    except PermissionError:
+        pass
 
 
 def _resolve_source(pool: Pool, src_branch, rel: Path, paths: PoolPaths) -> tuple[Path, Path]:
@@ -132,8 +147,10 @@ def _copy_and_rename(
             shutil.copystat(src_path.parent, dst_path.parent)
         except OSError:
             pass
+        _chown_like(src_path.parent, dst_path.parent)
 
     shutil.copy2(src_path, dst_path)
+    _chown_like(src_path, dst_path)
 
     src_stat = src_path.stat()
     dst_stat = dst_path.stat()

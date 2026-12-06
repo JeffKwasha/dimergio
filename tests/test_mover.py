@@ -1,6 +1,9 @@
 """Tests for the mover module."""
 
+import os
+
 from dimergio.model import fmt_bytes, fmt_si
+from dimergio.mover import _chown_like
 
 
 class TestFmtBytes:
@@ -21,6 +24,34 @@ class TestFmtBytes:
 
     def test_edge_one(self):
         assert fmt_bytes(1) == "1B"
+
+
+def test_chown_like_copies_ownership(tmp_path, monkeypatch):
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"x")
+    dst = tmp_path / "dst.bin"
+    dst.write_bytes(b"y")
+    calls = []
+    monkeypatch.setattr(os, "chown", lambda p, u, g: calls.append((p, u, g)))
+
+    _chown_like(src, dst)
+
+    st = src.stat()
+    assert calls == [(dst, st.st_uid, st.st_gid)]
+
+
+def test_chown_like_ignores_permission_error(tmp_path, monkeypatch):
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"x")
+    dst = tmp_path / "dst.bin"
+    dst.write_bytes(b"y")
+
+    def denied(p, u, g):
+        raise PermissionError("not permitted")
+
+    monkeypatch.setattr(os, "chown", denied)
+
+    _chown_like(src, dst)  # must not raise
 
 
 class TestFmtSi:

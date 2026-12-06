@@ -803,7 +803,8 @@ file no longer exists, the plan fails with a message that says to re-run
 
 On the target branch: `os.makedirs(target_dir, exist_ok=True)`
 Copy permission bits + ownership from the source directory (`shutil.copymode`,
-`shutil.copystat` on the directory).
+`shutil.copystat` on the directory, plus a chown to the source directory's
+uid/gid — always effective as root, best-effort unprivileged).
 
 ### 8.5 Copy
 
@@ -811,7 +812,11 @@ Copy permission bits + ownership from the source directory (`shutil.copymode`,
 - Permission bits
 - Last access/modification times
 - Extended attributes
-- Ownership (if running as root, otherwise best-effort)
+- Ownership: after copying, the destination is chown'd to the source
+  file's uid/gid (`_chown_like`), so a move made as root still lands
+  owned by the original owner — the copy is as much like a move as the
+  filesystem allows. Unprivileged chown failures (a group the caller is
+  not in) are ignored; the copy keeps the caller's ownership then.
 
 ### 8.6 Verification
 

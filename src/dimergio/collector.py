@@ -367,7 +367,7 @@ class Collector:
         user's state directory instead of root's.
         """
         exe = shutil.which("dimergio") or sys.argv[0]
-        parts = ["sudo", "env"]
+        parts = ["sudo"]
         try:
             home = str(Path.home())
         except RuntimeError:

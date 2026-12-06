@@ -477,11 +477,11 @@ def test_root_watch_command_names_pid_pool_and_data(tmp_path, monkeypatch):
     )
     exe = "/var/uv/env/bin14/bin/dimergio"
     assert c._root_watch_command() == (
-        f"sudo env HOME=/home/jk {exe} watch --pool {tmp_path / 'pool'} "
+        f"sudo HOME=/home/jk {exe} watch --pool {tmp_path / 'pool'} "
         f"--data {tmp_path / 'pool' / 'models'}"
     )
     assert c._root_watch_command(99) == (
-        f"sudo env HOME=/home/jk {exe} watch --mmap-pid 99 --pool {tmp_path / 'pool'} "
+        f"sudo HOME=/home/jk {exe} watch --mmap-pid 99 --pool {tmp_path / 'pool'} "
         f"--data {tmp_path / 'pool' / 'models'}"
     )
 
