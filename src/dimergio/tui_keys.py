@@ -201,6 +201,7 @@ class Keys:
         self.SAMPLE_UP = "]"
         self.NAND = "M"
         self.MMAP = "m"
+        self.HELP = "?"
 
         self.FOCUS_TOGGLE = k.TAB
         self.FOCUS_PROCS = k.HOME
@@ -219,7 +220,7 @@ class Keys:
         self.BROWSE_HINT = (
             "↑↓:scroll  ←/→:sort  Tab:files/procs  Space:mark  "
             "Enter:review  -:clear  c:clear stats  s:show-exited  "
-            "m:mmap []:sample  M:nand  q:quit"
+            "m:mmap []:sample  M:nand  ?:help  q:quit"
         )
         self.PREVIEW_HINT = "Enter: execute  Esc: back  q: quit"
 

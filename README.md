@@ -190,6 +190,7 @@ the PREVIEW panel (or `q` to quit).
 - Press `Enter` to preview the moves (ordered, color-coded by branch)
 - Press `q` twice within 4s to quit (first press shows a warning; any other key cancels)
 - Press `[` / `]` to speed up / slow down the iowait sampling rate (5ms steps)
+- Press `?` for a full-screen help list of the display and every key (any key dismisses it)
 
 **Watching mmap readers.** Programs that load files with `mmap` (llama.cpp
 model loaders, many emulators, data loaders) never show up in fatrace — the

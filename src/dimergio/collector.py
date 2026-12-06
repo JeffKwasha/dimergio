@@ -269,6 +269,51 @@ def _fmt_secs(v: float) -> str:
     return f"{v:.1f}" if v < 1000 else fmt_si(v)
 
 
+def _is_nand_branch(branch) -> bool:
+    return branch.speed_class in ("ssd", "nvme")
+
+
+def _nand_warning(plans, branches, enabled: bool) -> str | None:
+    """PREVIEW warning text when any plan reads its source from NAND flash."""
+    if not enabled:
+        return None
+    n = sum(1 for plan in plans if _is_nand_branch(branches[plan.file.branch_idx]))
+    return f"⚠ {n} move(s) source from NAND flash" if n else None
+
+
+def _help_lines() -> list[str]:
+    """Help screen content: one line per display element and per key."""
+    return [
+        "[bold]DISPLAY[/bold] — BROWSE screen, top to bottom",
+        "Header — session time, total reads/writes/files, sample interval, and ΔIO: cumulative device-busy seconds (io_ticks) sampled across all branch devices this session",
+        "Tiers — branch index and color legend (blue=HDD, cyan=SSD, green=NVMe) with speed weight; M:nand shows the NAND warning toggle",
+        "PROCESS — observed processes: fatrace READS, MMAP candidate read_bytes, billed IOWAIT; STATUS run/exited/cand/watch/denied; ▸ marks the focused table",
+        "File table — tracked files; * marks the active sort column; FROM is the branch holding the file (… = migrated earlier), TO is the marked target",
+        "Tier reads / iowait — per-branch read counts and billed device-busy seconds with session share",
+        "Space required — bytes the current marks would place on each branch",
+        "Status line — tracking state, helper-health warnings, and transient flashes (bottom)",
+        "",
+        "[bold]KEYS[/bold]",
+        "↑/↓ — move the cursor in the focused list (PageUp/PageDown jump a page)",
+        "←/→ — rotate the focused list's sort column (the * column is active)",
+        "Tab — switch focus between the file list and the process list",
+        "Home / End — focus the process list / the file list",
+        "Space — cycle the highlighted file's target branch (RO branches are skipped; cycling back to the source clears the mark)",
+        "Enter — open PREVIEW of the marked moves (in PREVIEW: execute them)",
+        "Esc — in PREVIEW: back to BROWSE",
+        "- — clear the mark on the highlighted file",
+        "c — clear session stats (press twice within 4s)",
+        "s — show/hide exited processes in the PROCESS table",
+        "m — mmap: scan for processes reading via mmap (invisible to fatrace) and focus PROCESS; Enter on a candidate toggles fault watching (cand → watch; denied = another user's process — the status line prints the exact sudo command)",
+        "[ / ] — sampler interval −5ms / +5ms (faster/slower device-busy sampling)",
+        "M — toggle the NAND-source warning (flashes when marking a file sourced from SSD/NVMe; PREVIEW warns too)",
+        "? — this help (any key dismisses it)",
+        "q — quit (press twice within 4s); Ctrl-C does the same",
+        "",
+        "[bold]PREVIEW[/bold] — Enter: execute · Esc: back · q: quit without moving",
+    ]
+
+
 def _tier_table(branches, labels, tier_reads, tier_iowait) -> "Table":
     """Reads/iowait per branch as a Rich table — one column per branch,
     so Rich's layout guarantees the columns align (no manual padding)."""
@@ -740,6 +785,7 @@ class Collector:
         nand_warn = True
 
         in_preview = False
+        in_help = False
         file_scroll = 0
         file_selected = 0
         sort_key = KEYS.SORT[0]
@@ -1029,11 +1075,7 @@ class Collector:
 
             sub = KEYS.BROWSE_HINT
 
-            sort_line = Text.from_markup(
-                f"[bold]Sort:[/bold] [reverse]{_SORT_LABEL[sort_key] if focus == 'files' else _PROC_SORT_LABEL[proc_sort]}[/reverse] ▼   "
-                f"[dim]Focus:[/dim] [reverse]{'procs' if focus == 'procs' else 'files'}[/reverse]"
-            )
-            body: list = [header, sort_line, tiers_line]
+            body: list = [header, tiers_line]
             if proc_table is not None:
                 body.append(proc_table)
             body += [file_table, tier_stats, space_line]
@@ -1075,11 +1117,24 @@ class Collector:
             qc = _quit_confirm_status()
             status = qc if qc is not None else Text("Enter: execute   Esc: back to browse   q: quit", style="bold yellow")
 
+            parts: list = [header, table]
+            warning = _nand_warning(pending_plans, branches, nand_warn)
+            if warning is not None:
+                parts.append(Text.from_markup(f"[bold yellow]{warning}[/bold yellow]"))
+            parts.append(status)
             return Panel(
-                Group(header, table, status),
+                Group(*parts),
                 title=f"dimergio — {self.pool.mount}  [bold yellow]PREVIEW[/bold yellow]",
                 subtitle=KEYS.PREVIEW_HINT,
                 border_style="yellow",
+            )
+
+        def _build_help() -> Panel:
+            return Panel(
+                Text.from_markup("\n".join(_help_lines())),
+                title=f"dimergio — {self.pool.mount}  [bold green]HELP[/bold green]",
+                subtitle="any key: back",
+                border_style="green",
             )
 
         def _nav_file(key: str) -> bool:
@@ -1145,7 +1200,15 @@ class Collector:
 
         def _handle_key(key: str) -> bool:
             nonlocal file_scroll, file_selected, quit_confirm_at, clear_stats_at
-            nonlocal nand_warn, auto_detect_done, pending_plans, in_preview
+            nonlocal nand_warn, auto_detect_done, pending_plans, in_preview, in_help
+
+            if in_help:
+                # Any key dismisses help; the key is consumed, never acted on.
+                in_help = False
+                return False
+            if key == KEYS.HELP:
+                in_help = True
+                return False
 
             if key in KEYS.QUIT or key == "\x03":
                 now = time.time()
@@ -1293,6 +1356,11 @@ class Collector:
                         file_marks.pop(acc.path, None)
                     else:
                         file_marks[acc.path] = nxt
+                        if nand_warn and _is_nand_branch(branches[acc.branch_idx]):
+                            _set_flash(
+                                f"source branch {branch_labels[acc.branch_idx]} is NAND flash "
+                                "— moving it reads the file back (M toggles this warning)"
+                            )
             elif key == KEYS.CLEAR_MARK:
                 if file_selected < len(sorted_f):
                     file_marks.pop(sorted_f[file_selected].path, None)
@@ -1370,6 +1438,8 @@ class Collector:
         t.start()
 
         def _get_layout() -> Panel:
+            if in_help:
+                return _build_help()
             return _build_preview() if in_preview else _build_browse(time.time())
 
         try:

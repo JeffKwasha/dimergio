@@ -616,6 +616,7 @@ cancels).
 - **`s`**: Toggle showing exited processes in the process table
 - **`M`**: Toggle NAND-source warning
 - **`m`**: Scan for mmap-reading candidate PIDs and focus the process list
+- **`?`**: Show the help screen (any key dismisses it)
 
 ### 7.4.0.1 mmap read detection
 
@@ -720,6 +721,21 @@ This byte-weights the ranking so a large, slow file outranks a tiny one with
 equal raw iowait. Files written during the observation run are excluded from
 the list and can never be marked.
 
+### 7.4.0.2 Help screen
+
+`?` opens a full-screen help panel covering the TUI until **any** key is
+pressed (the dismissing key is consumed, never acted on). It carries a
+one-line description of each BROWSE display element — header (including
+ΔIO, the cumulative device-busy seconds sampled this session), Tiers
+legend, PROCESS table, file table, tier totals, space-required line, and
+status line — and a one-line description of every key, including the
+non-obvious ones: `m` (mmap candidate scan and watch toggling, with the
+`denied` cross-user state), `M` (NAND-source warning toggle), and `?`
+itself. The screen text is built from `_help_lines()` in `collector.py`
+so it stays testable without a terminal. There is no separate
+Sort/Focus line: the focused table carries `▸`, the active sort column
+carries `*`, and the cursor row is reverse-video.
+
 ### 7.4.1 PREVIEW panel
 
 Pressing `Enter` in BROWSE (with ≥1 marked file) opens a PREVIEW panel. Moves are
@@ -747,8 +763,12 @@ window.
 
 ### 7.6 NAND source warning
 
-If source branch is NAND (SSD or NVMe) and `nand_warn` is ON, pressing `M`
-shows a confirmation panel before allowing moves. Toggle with `M` key.
+Marking a file whose source branch is NAND (SSD or NVMe) while
+`nand_warn` is ON flashes a warning naming the source branch, and the
+PREVIEW panel carries a warning line when any plan reads from NAND.
+Toggle with `M`; the current state shows in the Tiers line as
+`M:nand:ON/OFF`. The inequality `ssd`/`nvme` speed class is the test;
+HDD-sourced marks never warn.
 
 ### 7.7 Rich markup and highlighting
 

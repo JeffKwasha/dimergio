@@ -16,6 +16,7 @@ reader). These tests lock that behavior in without needing a real terminal.
 import shutil
 import subprocess
 import threading
+from pathlib import Path
 from unittest import mock
 
 from dimergio.collector import Collector
@@ -507,3 +508,36 @@ def test_read_key_timeout_mid_sequence_falls_back_to_dialect_table():
     read, wait = _reader(["\x1b", "[", "A"], [True, False])
 
     assert read_key(read, wait, None) == "\x1b["
+
+
+def test_help_lines_cover_display_and_every_key():
+    from dimergio.collector import _help_lines
+    from dimergio.tui_keys import Keys
+
+    assert Keys().HELP == "?"
+    joined = "\n".join(_help_lines())
+    for needle in ("ΔIO", "mmap", "NAND", "denied", "Space", "Enter", "Esc", "Tab", "?", "PageUp"):
+        assert needle in joined, needle
+
+
+def test_nand_warning_counts_only_nand_sources():
+    from types import SimpleNamespace
+
+    from dimergio.collector import _nand_warning
+    from dimergio.model import Branch
+
+    branches = [
+        Branch(path=Path("/hdd"), device="", rotational=True, speed_class="hdd"),
+        Branch(path=Path("/ssd"), device="", rotational=False, speed_class="ssd"),
+        Branch(path=Path("/nvme"), device="", rotational=False, speed_class="nvme"),
+    ]
+    plans = [
+        SimpleNamespace(file=SimpleNamespace(branch_idx=0)),
+        SimpleNamespace(file=SimpleNamespace(branch_idx=1)),
+        SimpleNamespace(file=SimpleNamespace(branch_idx=2)),
+    ]
+
+    warning = _nand_warning(plans, branches, enabled=True)
+    assert warning is not None and "2 move(s)" in warning
+    assert _nand_warning(plans, branches, enabled=False) is None
+    assert _nand_warning(plans[:1], branches, enabled=True) is None
