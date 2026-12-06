@@ -672,10 +672,16 @@ Cross-user processes: `/proc/<pid>/io` and `/proc/<pid>/maps` are only
 readable by the process owner (or root), so a service running as another user
 (e.g. `llama-server` as `lemonade`) is invisible to the candidate scan and
 its faults cannot be resolved to paths. The scan counts such unreadable
-processes and the TUI says so persistently; tracing them requires running
-dimergio as root (`sudo dimergio watch`), which also lifts the fatrace UID
-filter. The tracer's own capabilities do not help here: resolving faults
-reads `/proc` from the dimergio process, not from the tracer.
+processes and also lists those whose world-readable cmdline names a path
+under the data path, marked `denied`; `Enter` on one explains instead of
+starting a watch whose faults could never resolve. The TUI says so
+persistently, with the root command as the remedy. Tracing them requires
+running dimergio as root (`sudo dimergio watch`), which also lifts the
+fatrace UID filter. Under sudo the tracer may stay owned by the invoking
+user: root accepts a 0750 tracer owned by `SUDO_UID`, while a direct root
+login requires a root-owned one. The tracer's own capabilities do not help
+unprivileged: resolving faults reads `/proc` from the dimergio process, not
+from the tracer, and only `CAP_SYS_PTRACE` (root) passes that check.
 
 Helper health is persistent, not transient: if fatrace dies mid-session or
 reports denied watches after startup, and if the mmap tracer exits or fails
@@ -689,8 +695,9 @@ must look broken, not merely quiet.
   focus to the process list.
 - With the process list focused, **↑/↓** moves the cursor and **`Enter`**
   toggles mmap watching for the highlighted process. Status column values:
-  `run` (fatrace reads), `exited`, `cand` (mmap candidate), `watch` (currently
-  traced). The MMAP column shows the candidate's total `read_bytes`.
+  `run` (fatrace reads), `exited`, `cand` (mmap candidate), `denied` (another
+  user's process whose maps cannot be read), `watch` (currently traced). The
+  MMAP column shows the candidate's total `read_bytes`.
 - Start PIDs from the command line with `--mmap-pid <pid>` (repeatable), e.g.
   `dimergio watch --mmap-pid $(pgrep llama-server)`.
 - The tracer is a single statically linked x86-64 binary that works on any

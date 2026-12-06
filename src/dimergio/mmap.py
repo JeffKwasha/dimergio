@@ -19,6 +19,9 @@ class MmapCandidate:
     pid: int
     process_name: str
     read_bytes: int = 0
+    # Another user's process: its cmdline names the data path, but /proc
+    # io and maps are unreadable, so faults could never resolve to files.
+    unreadable: bool = False
 
 
 def proc_comm(pid: int) -> str:
@@ -110,9 +113,22 @@ class MmapWatcher:
             except OSError:
                 self.last_error = f"dimergio-mmap is unreadable: {candidate}"
                 return None
-            if st.st_uid != 0 or st.st_mode & 0o022:
+            if st.st_mode & 0o022:
                 self.last_error = (
                     f"refusing to run a writable tracer as root: {candidate}"
+                )
+                return None
+            # sudo dimergio must be able to run the tracer that its own user
+            # installed; a direct root login still needs a root-owned file.
+            sudo_uid = os.environ.get("SUDO_UID")
+            allowed_owner = st.st_uid == 0 or (
+                sudo_uid is not None and str(st.st_uid) == sudo_uid
+            )
+            if not allowed_owner:
+                self.last_error = (
+                    f"refusing to run a tracer owned by another user as root: "
+                    f"{candidate} (uid {st.st_uid}) — rebuild it as yourself: "
+                    f"dimergio setup --rebuild"
                 )
                 return None
         return candidate
@@ -161,13 +177,35 @@ class MmapWatcher:
                         pass
                 except PermissionError:
                     unreadable += 1
+                    if self._cmdline_names_data(pid):
+                        totals.append(MmapCandidate(
+                            pid=pid, process_name=name, unreadable=True,
+                        ))
                 except OSError:
                     pass
-        totals.sort(key=lambda c: c.read_bytes, reverse=True)
+        totals.sort(key=lambda c: (not c.unreadable, c.read_bytes), reverse=True)
         with self._lock:
             self._candidates = totals
             self.scan_unreadable = unreadable
         return totals
+
+    def _cmdline_names_data(self, pid: int) -> bool:
+        """Whether a process we cannot read maps for names a watched path in
+        its world-readable cmdline."""
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read()
+        except OSError:
+            return False
+        for arg in raw.decode("utf-8", errors="replace").split("\0"):
+            if not arg.startswith("/"):
+                continue
+            try:
+                if self._path_ok(Path(arg)):
+                    return True
+            except OSError:
+                continue
+        return False
 
     def _has_mapping_under_data(self, pid: int) -> bool:
         try:

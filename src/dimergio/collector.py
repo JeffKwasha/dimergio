@@ -357,6 +357,16 @@ class Collector:
     def _on_mmap_failure(self, reason: str) -> None:
         self._mmap_notice = f"mmap tracing failed: {reason}"
 
+    def _root_watch_command(self, pid: int | None = None) -> str:
+        """The exact sudo command that can read another user's /proc maps."""
+        parts = ["sudo", "dimergio", "watch"]
+        if pid is not None:
+            parts += ["--mmap-pid", str(pid)]
+        parts += ["--pool", str(self.pool.mount)]
+        if self.data_path != self.pool.mount:
+            parts += ["--data", str(self.data_path)]
+        return " ".join(parts)
+
     def _build_symlink_map(self) -> dict[Path, str]:
         """Real file → shortest symlink relpath, indexed from pwd up to
         ``symlink_depth``; display only, and depth 0 disables the map.
@@ -906,6 +916,7 @@ class Collector:
                         "run": "[green]run[/green]",
                         "exited": "[red]exited[/red]",
                         "cand": "[cyan]cand[/cyan]",
+                        "denied": "[red]denied[/red]",
                         "watch": "[bold yellow]watch[/bold yellow]",
                     }
                     max_proc_vis = 8
@@ -1061,7 +1072,12 @@ class Collector:
                 seen.add(c.pid)
                 stat = self._pid_stats.get(c.pid)
                 reads = stat.read_count if stat else 0
-                status = "watch" if self._mmap_watcher.is_watching(c.pid) else "cand"
+                if self._mmap_watcher.is_watching(c.pid):
+                    status = "watch"
+                elif c.unreadable:
+                    status = "denied"
+                else:
+                    status = "cand"
                 rows.append((c.pid, c.process_name, reads, c.read_bytes, status))
             for s in self._pid_stats.values():
                 if s.pid in seen:
@@ -1167,10 +1183,17 @@ class Collector:
                     return False
                 self._mmap_watcher.scan()
                 if self._mmap_watcher.scan_unreadable:
-                    self._mmap_notice = (
-                        f"mmap scan: {self._mmap_watcher.scan_unreadable} process(es) unreadable "
-                        "(different user) — run dimergio via sudo to trace them"
+                    denied = sum(
+                        1 for c in self._mmap_watcher.candidates() if c.unreadable
                     )
+                    self._mmap_notice = (
+                        f"mmap scan: {self._mmap_watcher.scan_unreadable} process(es) "
+                        f"unreadable (different user), {denied} name the data path "
+                        f"(PROCESS rows marked denied) — run: "
+                        f"{self._root_watch_command()}"
+                    )
+                elif (self._mmap_notice or "").startswith("mmap scan:"):
+                    self._mmap_notice = None
                 _focus_procs()
                 return False
 
@@ -1196,7 +1219,18 @@ class Collector:
                     if key == KEYS.ENTER:
                         rows = _proc_visible_rows()
                         if rows and proc_selected < len(rows):
-                            pid = rows[proc_selected][0]
+                            pid, name, _reads, _mmap_b, status = rows[proc_selected]
+                            if status == "denied":
+                                reason = (
+                                    f"pid {pid} ({name}) belongs to another user: "
+                                    f"/proc/{pid}/maps is unreadable without root"
+                                )
+                                self._mmap_notice = (
+                                    f"{reason} — run: "
+                                    f"{self._root_watch_command(pid)}"
+                                )
+                                _set_flash(reason)
+                                return False
                             if self._mmap_watcher.is_watching(pid):
                                 self._mmap_watcher.disable(pid)
                             elif not self._mmap_watcher.enable(pid, self._on_mmap):
@@ -1458,8 +1492,8 @@ class Collector:
                 self._mmap_unreadable += count
                 self._mmap_notice = (
                     f"mmap faults unresolved ({self._mmap_unreadable} faults): "
-                    f"/proc/{pid}/maps unreadable (different user?) — "
-                    "run dimergio via sudo to resolve them"
+                    f"/proc/{pid}/maps unreadable (different user) — "
+                    f"run: {self._root_watch_command(pid)}"
                 )
                 if first:
                     logger.warning("%s", self._mmap_notice)

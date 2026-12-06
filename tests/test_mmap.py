@@ -49,6 +49,7 @@ def test_scan_skips_process_without_mapping(monkeypatch):
     monkeypatch.setattr(mm, "proc_comm", lambda pid: "k")
     monkeypatch.setattr(mm, "_proc_io_read_bytes", lambda pid: 123)
     monkeypatch.setattr(w, "_has_mapping_under_data", lambda pid: False)
+    monkeypatch.setattr(w, "_cmdline_names_data", lambda pid: False)
     assert w.scan() == []
 
 
@@ -64,6 +65,7 @@ def test_scan_counts_unreadable_processes(monkeypatch):
     monkeypatch.setattr(os, "listdir", lambda _: ["4242", "100"])
     monkeypatch.setattr(mm, "proc_comm", lambda pid: "fakeproc")
     monkeypatch.setattr(mm, "_proc_io_read_bytes", lambda pid: 0)
+    monkeypatch.setattr(w, "_cmdline_names_data", lambda pid: False)
 
     real_open = io.open
 
@@ -75,6 +77,58 @@ def test_scan_counts_unreadable_processes(monkeypatch):
     with mock.patch("builtins.open", side_effect=fake_open):
         assert w.scan() == []
     assert w.scan_unreadable == 2
+
+
+def test_scan_lists_unreadable_process_naming_the_data_path(monkeypatch):
+    w = MmapWatcher(
+        path_ok=lambda p: p == Path("/pool/models/model.gguf"), binary=None
+    )
+    monkeypatch.setattr(os, "listdir", lambda _: ["4242"])
+    monkeypatch.setattr(mm, "proc_comm", lambda pid: "llama-server")
+    monkeypatch.setattr(mm, "_proc_io_read_bytes", lambda pid: 0)
+
+    real_open = io.open
+
+    def fake_open(path, *a, **kw):
+        name = str(path)
+        if name.endswith("/maps"):
+            raise PermissionError("denied")
+        if name.endswith("/cmdline"):
+            return io.BytesIO(
+                b"llama-server\x00-m\x00/pool/models/model.gguf\x00"
+            )
+        return real_open(path, *a, **kw)
+
+    with mock.patch("builtins.open", side_effect=fake_open):
+        res = w.scan()
+
+    assert [(c.pid, c.process_name, c.unreadable) for c in res] == [
+        (4242, "llama-server", True)
+    ]
+    assert w.scan_unreadable == 1
+
+
+def test_scan_skips_unreadable_process_without_data_path_in_cmdline(monkeypatch):
+    w = MmapWatcher(
+        path_ok=lambda p: p == Path("/pool/models/model.gguf"), binary=None
+    )
+    monkeypatch.setattr(os, "listdir", lambda _: ["4242"])
+    monkeypatch.setattr(mm, "proc_comm", lambda pid: "backup")
+    monkeypatch.setattr(mm, "_proc_io_read_bytes", lambda pid: 0)
+
+    real_open = io.open
+
+    def fake_open(path, *a, **kw):
+        name = str(path)
+        if name.endswith("/maps"):
+            raise PermissionError("denied")
+        if name.endswith("/cmdline"):
+            return io.BytesIO(b"backup\x00/etc\x00")
+        return real_open(path, *a, **kw)
+
+    with mock.patch("builtins.open", side_effect=fake_open):
+        assert w.scan() == []
+    assert w.scan_unreadable == 1
 
 
 def test_proc_io_read_bytes_parses():
@@ -477,3 +531,36 @@ def test_root_refuses_a_writable_tracer(monkeypatch, tmp_path):
 
     assert w.enable(101, lambda *a: None) is False
     assert "writable tracer" in (w.last_error or "")
+
+
+def test_root_accepts_the_sudo_users_tracer(monkeypatch, tmp_path):
+    """`sudo dimergio` must run the 0750 tracer its own user installed."""
+    tracer = _script(tmp_path, "tracer", "import time\n")
+    monkeypatch.setattr(mm.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        mm.os, "stat",
+        lambda p: SimpleNamespace(st_uid=1000, st_mode=0o100750),
+    )
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("DIMERGIO_MMAP_BIN", str(tracer))
+
+    w = MmapWatcher(path_ok=lambda p: True)
+
+    assert w._binary == str(tracer)
+    assert w.last_error is None
+
+
+def test_root_refuses_a_tracer_owned_by_another_user(monkeypatch, tmp_path):
+    tracer = _script(tmp_path, "tracer", "import time\n")
+    monkeypatch.setattr(mm.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        mm.os, "stat",
+        lambda p: SimpleNamespace(st_uid=1000, st_mode=0o100750),
+    )
+    monkeypatch.setenv("SUDO_UID", "1001")
+    monkeypatch.setenv("DIMERGIO_MMAP_BIN", str(tracer))
+
+    w = MmapWatcher(path_ok=lambda p: True)
+
+    assert w._binary is None
+    assert "owned by another user" in (w.last_error or "")

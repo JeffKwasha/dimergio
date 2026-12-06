@@ -212,8 +212,14 @@ the TUI status line instead of flashing away.
 **Other users' processes** (e.g. a `llama-server` running as a service user):
 `/proc/<pid>/io` and `/proc/<pid>/maps` are readable only by their owner, so
 the candidate scan cannot see such processes and their faults cannot be
-resolved to files. The scan counts unreadable processes and the TUI says so;
-running dimergio as root (`sudo dimergio watch`) lifts both limits.
+resolved to files. The scan counts unreadable processes, lists the ones whose
+world-readable cmdline names a watched path, and the process list marks them
+`denied`; `Enter` on one explains instead of starting a watch that could
+never resolve. The TUI says so persistently and names the root command as the
+remedy. Running dimergio as root (`sudo dimergio watch`) lifts both limits.
+Under sudo the tracer can remain owned by the invoking user: root accepts a
+0750 tracer owned by `SUDO_UID` (a direct root login still requires a
+root-owned one).
 
 Faults are matched to files by the start address of the mapping they happened
 in, looked up in `/proc/<pid>/maps`. That indirection is what makes the pool
@@ -427,7 +433,10 @@ The mmap tracer needs less: `sudo setcap cap_bpf,cap_perfmon+ep <package>/bin/di
 `cap_sys_admin` is unnecessary on 6.1 and later. Keep both binaries at mode
 `0750` so the capability is not offered to every user on the machine, and
 re-apply the capability after any copy, `chown`, or rebuild: the kernel strips
-`security.capability` from a new inode by design.
+`security.capability` from a new inode by design. When root runs the tracer
+via sudo it accepts a file owned by the invoking user (`SUDO_UID`) or root,
+as long as it is not group/world-writable; a direct root login needs a
+root-owned tracer.
 
 Never put those capabilities on the distro binary: `/usr/sbin/fatrace` is mode
 `0755`, and file capabilities live on the inode, so every account that can
