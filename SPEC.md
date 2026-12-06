@@ -150,9 +150,10 @@ create/action policies; `NC` (no-create) is excluded from create
 policies only. Both exclusions are *policy-level*, not physical:
 dimergio writes directly to branch paths, bypassing mergerfs policies,
 and a Space mark is explicit user intent — so `NC` and `RO` branches are
-both eligible manual move targets (Section 8.1). If the underlying
-filesystem itself is mounted read-only, the copy simply fails and the
-original stays untouched (rename only follows a verified copy).
+both eligible manual move targets (Section 8.1). A branch whose
+underlying filesystem is itself mounted read-only is different — that is
+a physical fact, not a policy: nothing can land there, so such branches
+are skipped as targets and refused by the mover (Sections 4.2, 8.1).
 
 Each path portion is glob-expanded; every match must be a directory
 (non-directories are warned about and skipped, matching mergerfs) and is
@@ -180,7 +181,11 @@ For each branch path (e.g. `/mnt/@/nvme_games`):
    at.
 3. Read `rotational` from `/sys/block/<device>/queue/rotational`. A partition
    has no queue of its own, so its parent disk supplies the flag.
-4. Store `branch → {device, rotational, speed_class, speed_weight}`.
+4. Store `branch → {device, rotational, speed_class, speed_weight, mode,
+   readonly}`, where `readonly` is true when the containing mount's
+   options carry the `ro` token (exact token match — `errors=remount-ro`
+   does not count), falling back to the `ST_RDONLY` statvfs flag when no
+   mount contains the branch.
 
 A source that is not a `/dev` path (NFS, a loopback string) yields no device,
 and the branch keeps the conservative hdd tier.
@@ -794,10 +799,12 @@ only copied (non-rename) bytes:
 ```
 For each MovePlan:
   1. Reject a plan whose `branch_idx` or `target_branch_idx` no longer resolves
-  2. Source = pool.branches[branch_idx], target = pool.branches[target_branch_idx]
-     (any mode may be a target — Section 4.1)
-  3. Resolve the real source file and its canonical pool-space relative path
-  4. COPY + VERIFY + RENAME + RECORD (bytes = file size)
+  2. Reject a plan whose target branch sits on a read-only filesystem
+     (`branch.readonly`, Section 4.2) — nothing can land there. Any
+     mergerfs mode may otherwise be a target (Section 4.1).
+  3. Source = pool.branches[branch_idx], target = pool.branches[target_branch_idx]
+  4. Resolve the real source file and its canonical pool-space relative path
+  5. COPY + VERIFY + RENAME + RECORD (bytes = file size)
 ```
 
 Every move copies. There is no rename-only fast path: a plan whose real file is

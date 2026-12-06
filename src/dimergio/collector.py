@@ -298,7 +298,7 @@ def _help_lines() -> list[str]:
         "←/→ — rotate the focused list's sort column (the * column is active)",
         "Tab — switch focus between the file list and the process list",
         "Home / End — focus the process list / the file list",
-        "Space — cycle the highlighted file's target branch (cycling back to the source clears the mark)",
+        "Space — cycle the highlighted file's target branch (read-only filesystems are skipped; cycling back to the source clears the mark)",
         "Enter — open PREVIEW of the marked moves (in PREVIEW: execute them)",
         "Esc — in PREVIEW: back to Monitoring",
         "- — clear the mark on the highlighted file",
@@ -341,17 +341,17 @@ def _tier_table(branches, labels, tier_reads, tier_iowait) -> "Table":
 def _next_target_branch(branches, source_idx: int, current_idx: int | None) -> int | None:
     """Next move-target branch after ``current_idx``, cycling all branches.
 
-    Every mode is an eligible manual target (Section 4.1 of SPEC): the
-    mark is explicit user intent and dimergio writes directly to the
-    branch, bypassing mergerfs policy. Returns None when cycling lands
-    back on the source branch (the mark clears).
+    Every mergerfs mode is an eligible manual target (Section 4.1 of
+    SPEC): the mark is explicit user intent and dimergio writes directly
+    to the branch, bypassing mergerfs policy. Branches on a read-only
+    filesystem are skipped — nothing can land there. Returns None when
+    cycling lands back on the source branch (the mark clears).
     """
-    if not branches:
+    eligible = [i for i, b in enumerate(branches) if not b.readonly]
+    if not eligible:
         return None
     cur = source_idx if current_idx is None else current_idx
-    nxt = cur + 1
-    if nxt >= len(branches):
-        nxt = 0
+    nxt = next((i for i in eligible if i > cur), eligible[0])
     return None if nxt == source_idx else nxt
 
 

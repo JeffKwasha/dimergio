@@ -12,8 +12,8 @@ from dimergio.model import Branch, Pool
 from dimergio.pool import Mount, MountTable, PoolPaths, parse_branch_spec, sanitize_cwd
 
 
-def _mount(source, mountpoint, fstype="btrfs", subvol=""):
-    return Mount(source=source, mountpoint=Path(mountpoint), fstype=fstype, subvol=subvol)
+def _mount(source, mountpoint, fstype="btrfs", subvol="", options=""):
+    return Mount(source=source, mountpoint=Path(mountpoint), fstype=fstype, subvol=subvol, options=options)
 
 
 def test_mount_for_exact_and_nested_longest_prefix():
@@ -29,6 +29,16 @@ def test_mount_for_exact_and_nested_longest_prefix():
     assert n128_ai is not None and n128_ai.source == "/dev/nvme1n1p1"
     assert other is not None and other.source == "/dev/sda1"
     assert table.mount_for(Path("/elsewhere")) is None
+
+
+def test_readonly_for_uses_mount_options_token():
+    table = MountTable([
+        _mount("/dev/sda1", "/rw", fstype="ext4", options="rw,relatime,errors=remount-ro"),
+        _mount("/dev/sdb1", "/ro", fstype="ext4", options="ro,noatime"),
+    ])
+
+    assert table.readonly_for(Path("/rw/branch")) is False
+    assert table.readonly_for(Path("/ro/branch")) is True
 
 
 def test_device_for_subdirectory_branch():
@@ -161,6 +171,21 @@ def test_discover_via_runtime_xattr(tmp_path, monkeypatch):
     assert [br.mode for br in pool.branches] == ["RW", "NC"]
 
 
+def test_discover_marks_readonly_filesystem_branch(tmp_path, monkeypatch):
+    a, b = _dirs(tmp_path, "a", "b")
+    mounts = MountTable([
+        Mount(source="TESTPOOL", mountpoint=tmp_path / "pool", fstype="fuse.mergerfs"),
+        Mount(source="/dev/sda1", mountpoint=a, fstype="ext4", options="ro,noatime"),
+        Mount(source="/dev/sdb1", mountpoint=b, fstype="ext4", options="rw,relatime"),
+    ])
+    monkeypatch.setattr(pool_mod, "_cmdline_pools", lambda mounts: {})
+    monkeypatch.setattr(pool_mod, "_runtime_config", lambda mp: ("TESTPOOL", f"{a}:{b}"))
+
+    (pool,) = pool_mod.discover_pools(mounts)
+
+    assert [br.readonly for br in pool.branches] == [True, False]
+
+
 def test_discover_warns_and_drops_missing_and_non_dir(tmp_path, monkeypatch, caplog):
     (a,) = _dirs(tmp_path, "a")
     afile = tmp_path / "afile"
@@ -240,8 +265,8 @@ def test_parse_cmdline_mountpoint_option(tmp_path):
     assert parsed == (mount, mount.name, str(a))
 
 
-def _branch(path, mode="RW"):
-    return Branch(path=Path(path), device="", rotational=True, mode=mode)
+def _branch(path, mode="RW", readonly=False):
+    return Branch(path=Path(path), device="", rotational=True, mode=mode, readonly=readonly)
 
 
 def test_pool_labels_relative_to_common_prefix():
@@ -317,6 +342,16 @@ def test_next_target_branch_cycles_all_modes_and_clears_at_source():
     assert _next_target_branch([_branch("/a"), _branch("/b", "RO")], 0, None) == 1
 
 
+def test_next_target_branch_skips_readonly_filesystems():
+    from dimergio.collector import _next_target_branch
+
+    branches = [_branch("/a"), _branch("/b", readonly=True), _branch("/c")]
+
+    assert _next_target_branch(branches, source_idx=0, current_idx=None) == 2
+    assert _next_target_branch(branches, source_idx=0, current_idx=2) is None
+    assert _next_target_branch([_branch("/a"), _branch("/b", readonly=True)], 0, None) is None
+
+
 def _move_pool(tmp_path, target_mode):
     a, b = _dirs(tmp_path, "a", "b")
     (tmp_path / "pool").mkdir(exist_ok=True)
@@ -346,6 +381,21 @@ def test_mover_allows_ro_target(tmp_path):
 
     assert succeeded == 1
     assert failed == 0
+
+
+def test_mover_refuses_readonly_filesystem_target(tmp_path):
+    from dimergio.mover import execute_move_plan
+
+    pool = _move_pool(tmp_path, "RW")
+    pool.branches[1].readonly = True
+
+    succeeded, failed, failed_list, operations, _ = execute_move_plan(
+        [_plan(pool)], pool, dry_run=True)
+
+    assert succeeded == 0
+    assert failed == 1
+    assert failed_list == ["data.bin"]
+    assert operations[0]["ok"] is False
 
 
 def test_mover_allows_nc_target(tmp_path):

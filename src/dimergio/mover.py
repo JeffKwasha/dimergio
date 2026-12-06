@@ -78,6 +78,12 @@ def execute_move_plan(
         src_label = labels[plan.file.branch_idx]
         dst_label = labels[plan.target_branch_idx]
 
+        if dst_branch.readonly:
+            print(f"  {i}/{total} ✗ {label:<50s}  target branch {dst_branch.path} is on a read-only filesystem")
+            failed.append(str(rel))
+            operations.append({"pool_path": str(rel), "src_idx": plan.file.branch_idx, "dst_idx": plan.target_branch_idx, "bytes": 0, "ok": False})
+            continue
+
         # Resolve symlinks to the real file; live sessions track canonical paths.
         src_path, canonical_rel = _resolve_source(pool, src_branch, rel, paths)
         dst_path = dst_branch.path / canonical_rel

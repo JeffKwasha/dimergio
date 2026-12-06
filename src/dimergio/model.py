@@ -60,6 +60,7 @@ class Branch:
     device: str           # kernel device name, e.g. "dm-3" or "nvme0n1p1"
     rotational: bool      # True = HDD, False = SSD/NVMe
     mode: str = "RW"      # mergerfs branch mode: RW | RO | NC
+    readonly: bool = False  # underlying filesystem mounted read-only
     total_bytes: int = 0
     free_bytes: int = 0
     speed_class: str = "hdd"

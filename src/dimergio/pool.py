@@ -20,6 +20,12 @@ class Mount:
     mountpoint: Path
     fstype: str
     subvol: str = ""
+    options: str = ""
+
+    @property
+    def readonly(self) -> bool:
+        # Exact token match: "errors=remount-ro" must not count.
+        return "ro" in self.options.split(",")
 
 
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
@@ -57,6 +63,7 @@ class MountTable:
                     mountpoint=Path(cls._unescape(parts[1])),
                     fstype=parts[2],
                     subvol=subvol,
+                    options=parts[3],
                 ))
         return cls(mounts)
 
@@ -76,6 +83,16 @@ class MountTable:
     def device_for(self, path: Path) -> str | None:
         mount = self.mount_for(path)
         return _device_name(mount.source) if mount else None
+
+    def readonly_for(self, path: Path) -> bool:
+        """Whether the filesystem under ``path`` is mounted read-only."""
+        mount = self.mount_for(path)
+        if mount is not None:
+            return mount.readonly
+        try:
+            return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+        except OSError:
+            return False
 
     def volume_roots(self, branches: list[Branch]) -> list[tuple[Path, Path]]:
         """(volume root, subvolume-relative prefix) per btrfs branch.
@@ -379,6 +396,7 @@ def _build_pool(mountpoint: Path, name: str, specs: list[BranchSpec], mounts: Mo
             device=dev or "",
             rotational=rotational,
             mode=spec.mode,
+            readonly=mounts.readonly_for(bp),
             total_bytes=total,
             free_bytes=free,
             speed_class=speed_class,
