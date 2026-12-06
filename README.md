@@ -170,11 +170,11 @@ dimergio spawns `fatrace -f RW -u -t -t`, samples `io_ticks` from
 device-busy time from the previous sampling window.
 
 The Rich TUI shows live process stats, file table, and tier summary on a
-single BROWSE screen. Observation and selection happen together — sampling
+single Monitoring screen. Observation and selection happen together — sampling
 runs continuously, so there is no separate monitor step. Press `Enter` to open
 the PREVIEW panel (or `q` to quit).
 
-**2. Select** — on the BROWSE screen, mark files for migration:
+**2. Select** — on the Monitoring screen, mark files for migration:
 
 ```
 # FROM        TO     WRITES  IOWAIT    SIZE  FILE
@@ -240,7 +240,7 @@ equal raw iowait. Files written during the run are excluded.
 
 On `Enter` a **PREVIEW** panel lists every planned move, ordered by iowait
 debt and color-coded by destination branch, with the total bytes to copy.
-`Enter` applies the moves; `Esc` returns to BROWSE; `q` (twice) quits without applying.
+`Enter` applies the moves; `Esc` returns to Monitoring; `q` (twice) quits without applying.
 
 **3. Migrate** — the source is resolved to the real file (a symlink is never
 moved, and a path recorded through one is remapped to the file's branch),
@@ -536,12 +536,12 @@ collector.feed_line()          ─── ReadEvent (timestamp, proc, pid, uid, e
     ├── collector._update_pid_stats() ── PidStat.read_count++
     │                                    PidStat.write_count++ on W events
     │
-    └── TUI (BROWSE mode) ────── Live observation + selection on one screen
+    └── TUI (Monitoring mode) ────── Live observation + selection on one screen
                                     │
                                     ├── Enter ──── Open PREVIEW panel
                                     └── Esc/q ──── Quit
 
-BROWSE mode ────────────────────── Branch marking + file selection
+Monitoring mode ────────────────────── Branch marking + file selection
     │
     ├── ↑/↓ ────── Highlight row in the focused list
     ├── ←/→ ────── Re-sort the focused list

@@ -38,7 +38,7 @@ benchmarking is performed. No assumptions are made about hardware latency.
          ├── pool.py          MountTable, branch-spec parsing, mergerfs discovery,
          │                    IO domains, and PoolPaths (the single pool-space
          │                    path-identity owner used by every command)
-         ├── collector.py     fatrace subprocess, IOWaitSampler, Rich TUI (BROWSE + PREVIEW),
+         ├── collector.py     fatrace subprocess, IOWaitSampler, Rich TUI (Monitoring + PREVIEW),
          │                    process tracking, branch marking, file selection
          ├── tui_keys.py      Key bindings, terminfo lookup, escape-sequence normalization
          ├── mmap.py          MmapWatcher: eBPF tracer plumbing for page-fault reads
@@ -87,12 +87,12 @@ collector.feed_line()          ─── ReadEvent(timestamp, proc, pid, uid, ev
     ├── collector._update_pid_stats() ── PidStat.read_count++
     │                                    PidStat.write_count++ on W events
     │
-    └── TUI (BROWSE mode) ────── Live observation + selection on one screen
+    └── TUI (Monitoring mode) ────── Live observation + selection on one screen
                                      │
                                      ├── Enter ──── Open PREVIEW panel
                                      └── Esc/q ──── Quit
 
-BROWSE mode ────────────────────── Live observation + branch targeting
+Monitoring mode ────────────────────── Live observation + branch targeting
     │
     ├── ↑/↓ ────── Highlight file (cursor)
     ├── Space ──── Rotate highlighted file's target branch forward
@@ -147,10 +147,12 @@ literal path, so directory names containing `=` survive.
 
 Modes: `RW` participates in all mergerfs policies; `RO` is excluded from
 create/action policies; `NC` (no-create) is excluded from create
-policies only. Dimergio writes directly to branch paths, bypassing
-mergerfs policies — managing `NC` branches is its purpose, so `NC`
-branches remain eligible manual move targets. `RO` branches are excluded
-as move targets (Section 8).
+policies only. Both exclusions are *policy-level*, not physical:
+dimergio writes directly to branch paths, bypassing mergerfs policies,
+and a Space mark is explicit user intent — so `NC` and `RO` branches are
+both eligible manual move targets (Section 8.1). If the underlying
+filesystem itself is mounted read-only, the copy simply fails and the
+original stays untouched (rename only follows a verified copy).
 
 Each path portion is glob-expanded; every match must be a directory
 (non-directories are warned about and skipped, matching mergerfs) and is
@@ -523,19 +525,19 @@ real numbers from `execute_move_plan()`, so the projection is not persisted.
 A full-screen Rich TUI using `Live(screen=True, get_renderable=)` at 4 Hz.
 Keyboard input on a separate daemon thread via `readchar`, isolated from Rich I/O.
 
-A single merged **BROWSE** screen replaces the old MONITOR/SELECT split. fatrace
+A single merged **Monitoring** screen replaces the old MONITOR/SELECT split. fatrace
 sampling runs continuously for the whole session, so there is no separate
 "monitor mode" to switch into and no fatrace respawn (and thus no reader-thread
 desync). The screen shows the live process table when monitoring is active, the
 navigable file table with FROM/TO target columns, tier stats, and the marking
 estimate. `Enter` opens the **PREVIEW** panel.
 
-### 7.2 BROWSE mode (live observation + selection)
+### 7.2 Monitoring mode (live observation + selection)
 
 Shows live-updating file table, process stats, and tier summary:
 
 ```
-╭─ dimergio — <pool> — BROWSE ───────────────────────────────────────────────────────────────────────────╮
+╭─ Monitoring — <pool> ─────────────────────────────────────────────────────────────────────────dimergio ╮
 │ 0:05:32  reads 4,812  writes 17  files 87  marked 0  sample 10ms(100Hz)                                 │
 │ Tiers:  0:nvme(10x)  1:ssd(4x)  2:r1(1x)   M:nand:ON                                                     │
 │ PROCESS              READS     MMAP  IOWAIT  STATUS                                                       │
@@ -551,6 +553,7 @@ Shows live-updating file table, process stats, and tier summary:
 │ 4 2,100   8.200    ssd   ──→  nvme   Data/sounds/music.pak                                              │
 │ 5 1,800   7.100    r1    ──→  ssd    Data/shaders/compiled.glsl                                          │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│                    nvme         ssd           r1                                                        │
 │                    nvme         ssd           r1                                                        │
 │  Tier reads:     0 (0%)  2.4K (50%)   2.4K (50%)                                                        │
 │  iowait:      0.0s (0%)  7.2s (28%)  18.1s (72%)                                                        │
@@ -568,13 +571,13 @@ is omitted.
 Pressing `Enter` (with ≥1 marked file) opens a PREVIEW panel. Moves are listed
 in iowait-debt order, with FROM/TO columns color-coded by speed class and a
 per-file size plus a total. `Enter` confirms and calls `execute_move_plan()`;
-`Esc` returns to BROWSE; `q` (twice within 4s) quits without executing.
+`Esc` returns to Monitoring; `q` (twice within 4s) quits without executing.
 
 File selection with branch targeting. Each file gets a FROM (current) and TO (target) column.
 Color-coded by speed class: blue=HDD, cyan=SSD, green=NVMe.
 
 ```
-╭─ dimergio — <pool> — PREVIEW ──────────────────────────────────────────────────────────────────────────╮
+╭─ PREVIEW — <pool> ────────────────────────────────────────────────────────────────────────────dimergio ╮
 │ 5 move(s)  total 3.2GB                                                                                      │
 │ # FROM        TO     FILE                                                                 SIZE             │
 │ 1  ssd   ──→  nvme   Data/textures/grass.dds                                       12.5MB              │
@@ -584,6 +587,7 @@ Color-coded by speed class: blue=HDD, cyan=SSD, green=NVMe.
 │ 5  r1    ──→  ssd    Data/shaders/compiled.glsl                                    64MB                │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
 │                    nvme         ssd           r1                                                        │
+│                    nvme         ssd           r1                                                        │
 │  Tier reads:     0 (0%)  2.4K (50%)   2.4K (50%)                                                        │
 │  iowait:      0.0s (0%)  7.2s (28%)  18.1s (72%)                                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -592,10 +596,10 @@ Color-coded by speed class: blue=HDD, cyan=SSD, green=NVMe.
 FROM shows `...` if file exists on multiple branches (prefixed). Files with writes > 0
 are shown in dim text (shift+# skips them).
 
-### 7.4 User actions (BROWSE mode)
+### 7.4 User actions (Monitoring mode)
 
 Navigation is consistent across the whole TUI: **`Enter`** always advances one step
-(opens PREVIEW), **`Esc`** in PREVIEW returns to BROWSE, **`q`** always quits the
+(opens PREVIEW), **`Esc`** in PREVIEW returns to Monitoring, **`q`** always quits the
 program (press twice within 4s; the first press shows a warning, any other key
 cancels).
 
@@ -725,7 +729,7 @@ the list and can never be marked.
 
 `?` opens a full-screen help panel covering the TUI until **any** key is
 pressed (the dismissing key is consumed, never acted on). It carries a
-one-line description of each BROWSE display element — header (including
+one-line description of each Monitoring display element — header (including
 ΔIO, the cumulative device-busy seconds sampled this session), Tiers
 legend, PROCESS table, file table, tier totals, space-required line, and
 status line — and a one-line description of every key, including the
@@ -738,10 +742,10 @@ carries `*`, and the cursor row is reverse-video.
 
 ### 7.4.1 PREVIEW panel
 
-Pressing `Enter` in BROWSE (with ≥1 marked file) opens a PREVIEW panel. Moves are
+Pressing `Enter` in Monitoring (with ≥1 marked file) opens a PREVIEW panel. Moves are
 listed in iowait-debt order, with FROM/TO columns color-coded by speed class and a
 per-file size plus a total. `Enter` confirms and calls `execute_move_plan()`;
-`Esc` returns to BROWSE; `q` (twice within 4s) quits without executing.
+`Esc` returns to Monitoring; `q` (twice within 4s) quits without executing.
 
 ### 7.4.2 Post-move summary and redundant-originals note
 
@@ -790,12 +794,10 @@ only copied (non-rename) bytes:
 ```
 For each MovePlan:
   1. Reject a plan whose `branch_idx` or `target_branch_idx` no longer resolves
-  2. Reject a plan whose target branch mode is `RO`. `NC` targets are
-     eligible: the copy writes directly to the branch path, and managing
-     `NC` branches manually is dimergio's purpose (Section 4.1).
-  3. Source = pool.branches[branch_idx], target = pool.branches[target_branch_idx]
-  4. Resolve the real source file and its canonical pool-space relative path
-  5. COPY + VERIFY + RENAME + RECORD (bytes = file size)
+  2. Source = pool.branches[branch_idx], target = pool.branches[target_branch_idx]
+     (any mode may be a target — Section 4.1)
+  3. Resolve the real source file and its canonical pool-space relative path
+  4. COPY + VERIFY + RENAME + RECORD (bytes = file size)
 ```
 
 Every move copies. There is no rename-only fast path: a plan whose real file is

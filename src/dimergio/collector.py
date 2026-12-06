@@ -284,7 +284,7 @@ def _nand_warning(plans, branches, enabled: bool) -> str | None:
 def _help_lines() -> list[str]:
     """Help screen content: one line per display element and per key."""
     return [
-        "[bold]DISPLAY[/bold] — BROWSE screen, top to bottom",
+        "[bold]Monitoring screen[/bold] — what's on it, top to bottom",
         "Header — session time, total reads/writes/files, sample interval, and ΔIO: cumulative device-busy seconds (io_ticks) sampled across all branch devices this session",
         "Tiers — branch index and color legend (blue=HDD, cyan=SSD, green=NVMe) with speed weight; M:nand shows the NAND warning toggle",
         "PROCESS — observed processes: fatrace READS, MMAP candidate read_bytes, billed IOWAIT; STATUS run/exited/cand/watch/denied; ▸ marks the focused table",
@@ -298,9 +298,9 @@ def _help_lines() -> list[str]:
         "←/→ — rotate the focused list's sort column (the * column is active)",
         "Tab — switch focus between the file list and the process list",
         "Home / End — focus the process list / the file list",
-        "Space — cycle the highlighted file's target branch (RO branches are skipped; cycling back to the source clears the mark)",
+        "Space — cycle the highlighted file's target branch (cycling back to the source clears the mark)",
         "Enter — open PREVIEW of the marked moves (in PREVIEW: execute them)",
-        "Esc — in PREVIEW: back to BROWSE",
+        "Esc — in PREVIEW: back to Monitoring",
         "- — clear the mark on the highlighted file",
         "c — clear session stats (press twice within 4s)",
         "s — show/hide exited processes in the PROCESS table",
@@ -338,19 +338,36 @@ def _tier_table(branches, labels, tier_reads, tier_iowait) -> "Table":
     return table
 
 
-def _next_eligible_target(branches, source_idx: int, current_idx: int | None) -> int | None:
-    """Next move-target branch after ``current_idx``, skipping RO branches.
+def _next_target_branch(branches, source_idx: int, current_idx: int | None) -> int | None:
+    """Next move-target branch after ``current_idx``, cycling all branches.
 
-    RW and NC branches are eligible manual targets; RO branches are
-    never offered. Returns None when cycling lands back on the source
-    branch (the mark clears).
+    Every mode is an eligible manual target (Section 4.1 of SPEC): the
+    mark is explicit user intent and dimergio writes directly to the
+    branch, bypassing mergerfs policy. Returns None when cycling lands
+    back on the source branch (the mark clears).
     """
-    eligible = [i for i, b in enumerate(branches) if b.mode != "RO"]
-    if not eligible:
+    if not branches:
         return None
     cur = source_idx if current_idx is None else current_idx
-    nxt = next((i for i in eligible if i > cur), eligible[0])
+    nxt = cur + 1
+    if nxt >= len(branches):
+        nxt = 0
     return None if nxt == source_idx else nxt
+
+
+def _bottom_anchored(panel, console):
+    """Pad with blank lines above ``panel`` so it rests at the bottom of
+    the terminal when it doesn't fill the screen height."""
+    from rich.console import Group
+    from rich.text import Text
+
+    with console.capture() as capture:
+        console.print(panel)
+    missing = console.size.height - capture.get().count("\n")
+    if missing <= 0:
+        return panel
+    # "\n" * (missing - 1) renders exactly `missing` blank lines.
+    return Group(Text("\n" * (missing - 1)), panel)
 
 
 class Collector:
@@ -804,6 +821,17 @@ class Collector:
         branches = self.pool.branches
         branch_labels = self.pool.labels()
 
+        def _head_table(mode_markup: str) -> Table:
+            """Screen-mode name at top-left, dimergio at top-right."""
+            head = Table(box=None, show_header=False, padding=(0, 0), expand=True)
+            head.add_column("", ratio=1)
+            head.add_column("", justify="right")
+            head.add_row(
+                Text.from_markup(f"{mode_markup} — {self.pool.mount}"),
+                Text("dimergio"),
+            )
+            return head
+
         def _fmt_duration(secs: float) -> str:
             m, s = divmod(int(secs), 60)
             h, m = divmod(m, 60)
@@ -1080,8 +1108,7 @@ class Collector:
                 body.append(proc_table)
             body += [file_table, tier_stats, space_line]
             return Panel(
-                Group(*body, status),
-                title=f"dimergio — {self.pool.mount}  [bold green]BROWSE[/bold green]",
+                Group(_head_table("[bold green]Monitoring[/bold green]"), *body, status),
                 subtitle=sub,
                 border_style="dim",
             )
@@ -1123,16 +1150,17 @@ class Collector:
                 parts.append(Text.from_markup(f"[bold yellow]{warning}[/bold yellow]"))
             parts.append(status)
             return Panel(
-                Group(*parts),
-                title=f"dimergio — {self.pool.mount}  [bold yellow]PREVIEW[/bold yellow]",
+                Group(_head_table("[bold yellow]PREVIEW[/bold yellow]"), *parts),
                 subtitle=KEYS.PREVIEW_HINT,
                 border_style="yellow",
             )
 
         def _build_help() -> Panel:
             return Panel(
-                Text.from_markup("\n".join(_help_lines())),
-                title=f"dimergio — {self.pool.mount}  [bold green]HELP[/bold green]",
+                Group(
+                    _head_table("[bold green]HELP[/bold green]"),
+                    Text.from_markup("\n".join(_help_lines())),
+                ),
                 subtitle="any key: back",
                 border_style="green",
             )
@@ -1351,7 +1379,7 @@ class Collector:
                 if file_selected < len(sorted_f):
                     acc = sorted_f[file_selected]
                     tidx = file_marks.get(acc.path)
-                    nxt = _next_eligible_target(branches, acc.branch_idx, tidx)
+                    nxt = _next_target_branch(branches, acc.branch_idx, tidx)
                     if nxt is None:
                         file_marks.pop(acc.path, None)
                     else:
@@ -1437,10 +1465,14 @@ class Collector:
         t = threading.Thread(target=_key_reader, daemon=True)
         t.start()
 
-        def _get_layout() -> Panel:
+        def _get_layout():
             if in_help:
-                return _build_help()
-            return _build_preview() if in_preview else _build_browse(time.time())
+                panel = _build_help()
+            elif in_preview:
+                panel = _build_preview()
+            else:
+                panel = _build_browse(time.time())
+            return _bottom_anchored(panel, console)
 
         try:
             with Live(console=console, screen=True, refresh_per_second=4, get_renderable=_get_layout):

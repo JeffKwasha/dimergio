@@ -304,16 +304,17 @@ def test_tier_table_columns_align():
     assert header.index("r1") < header.index("ssd") < header.index("n128/games")
 
 
-def test_next_eligible_target_skips_ro_and_clears_at_source():
-    from dimergio.collector import _next_eligible_target
+def test_next_target_branch_cycles_all_modes_and_clears_at_source():
+    from dimergio.collector import _next_target_branch
 
     branches = [_branch("/a"), _branch("/b", "RO"), _branch("/c", "NC"), _branch("/d")]
 
-    assert _next_eligible_target(branches, source_idx=0, current_idx=None) == 2
-    assert _next_eligible_target(branches, source_idx=0, current_idx=2) == 3
-    assert _next_eligible_target(branches, source_idx=0, current_idx=3) is None
-    assert _next_eligible_target(branches, source_idx=1, current_idx=None) == 2
-    assert _next_eligible_target([_branch("/a"), _branch("/b", "RO")], 0, None) is None
+    assert _next_target_branch(branches, source_idx=0, current_idx=None) == 1
+    assert _next_target_branch(branches, source_idx=0, current_idx=1) == 2
+    assert _next_target_branch(branches, source_idx=0, current_idx=2) == 3
+    assert _next_target_branch(branches, source_idx=0, current_idx=3) is None
+    assert _next_target_branch(branches, source_idx=1, current_idx=None) == 2
+    assert _next_target_branch([_branch("/a"), _branch("/b", "RO")], 0, None) == 1
 
 
 def _move_pool(tmp_path, target_mode):
@@ -336,18 +337,15 @@ def _plan(pool):
     return MovePlan(file=acc, target_branch_idx=1)
 
 
-def test_mover_refuses_ro_target(tmp_path):
+def test_mover_allows_ro_target(tmp_path):
     from dimergio.mover import execute_move_plan
 
     pool = _move_pool(tmp_path, "RO")
 
-    succeeded, failed, failed_list, operations, _ = execute_move_plan(
-        [_plan(pool)], pool, dry_run=True)
+    succeeded, failed, *_ = execute_move_plan([_plan(pool)], pool, dry_run=True)
 
-    assert succeeded == 0
-    assert failed == 1
-    assert failed_list == ["data.bin"]
-    assert operations[0]["ok"] is False
+    assert succeeded == 1
+    assert failed == 0
 
 
 def test_mover_allows_nc_target(tmp_path):

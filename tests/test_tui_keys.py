@@ -516,8 +516,27 @@ def test_help_lines_cover_display_and_every_key():
 
     assert Keys().HELP == "?"
     joined = "\n".join(_help_lines())
-    for needle in ("ΔIO", "mmap", "NAND", "denied", "Space", "Enter", "Esc", "Tab", "?", "PageUp"):
+    for needle in ("Monitoring screen", "ΔIO", "mmap", "NAND", "denied", "Space", "Enter", "Esc", "Tab", "?", "PageUp"):
         assert needle in joined, needle
+
+
+def test_bottom_anchored_pads_above_short_panel():
+    import io
+
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.text import Text
+
+    from dimergio.collector import _bottom_anchored
+
+    buf = io.StringIO()
+    console = Console(file=buf, width=40, height=12, force_terminal=False)
+    console.print(_bottom_anchored(Panel(Text("x")), console))
+    lines = buf.getvalue().splitlines()
+
+    assert len(lines) == 12
+    assert lines[0].strip() == ""
+    assert lines[-1].startswith("╰")
 
 
 def test_nand_warning_counts_only_nand_sources():
