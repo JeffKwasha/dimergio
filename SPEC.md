@@ -685,7 +685,9 @@ from the tracer, and only `CAP_SYS_PTRACE` (root) passes that check. The
 printed remedy command uses the resolved installed executable path (sudo's
 `secure_path` may not contain the directory dimergio was found in) and
 preserves the invoking user's `HOME`/`XDG_STATE_HOME`, so configuration
-and state stay in that user's state directory instead of root's.
+and state stay in that user's state directory instead of root's. Explicit
+assignments are used rather than `sudo -E`, which sudoers may refuse
+outright ("preserving the entire environment is not supported").
 
 Helper health is persistent, not transient: if fatrace dies mid-session or
 reports denied watches after startup, and if the mmap tracer exits or fails

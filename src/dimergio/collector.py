@@ -252,6 +252,19 @@ def _print_copy_command(file, lead: str) -> None:
     )
 
 
+def _fd_read_char(fd: int) -> str | None:
+    """One byte from a raw fd, decoded. Bypasses sys.stdin's text buffer:
+    buffered read(1) can swallow a whole escape sequence into userspace
+    while select() on the fd sees an empty kernel queue, truncating
+    arrow keys to a lone ESC.
+    """
+    try:
+        data = os.read(fd, 1)
+    except OSError:
+        return None
+    return data.decode("utf-8", errors="replace") or None
+
+
 def _fmt_secs(v: float) -> str:
     return f"{v:.1f}" if v < 1000 else fmt_si(v)
 
@@ -1337,11 +1350,7 @@ class Collector:
             import select
 
             def _read() -> str | None:
-                try:
-                    ch = sys.stdin.read(1)
-                except (OSError, ValueError):
-                    return None
-                return ch or None
+                return _fd_read_char(_fd)
 
             def _wait() -> bool:
                 try:

@@ -218,7 +218,10 @@ world-readable cmdline names a watched path, and the process list marks them
 never resolve. The TUI says so persistently and names the root command as the
 remedy (the printed command uses the absolute installed path — sudo's
 `secure_path` may not contain it — and preserves your `HOME` so state
-stays in your state directory). Running dimergio as root lifts both limits.
+stays in your state directory; if your sudoers rejects `-E` with
+"preserving the entire environment is not supported", the explicit
+assignments in the printed command do the same job). Running dimergio
+as root lifts both limits.
 Under sudo the tracer can remain owned by the invoking user: root accepts a
 0750 tracer owned by `SUDO_UID` (a direct root login still requires a
 root-owned one).

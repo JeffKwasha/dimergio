@@ -463,6 +463,26 @@ def test_read_key_plain_key():
     assert read_key(read, wait, None) == "q"
 
 
+def test_read_key_assembles_escape_sequence_from_fd():
+    """Regression: reading keys via buffered sys.stdin while select()ing
+    on its fd truncates arrows to a lone ESC — the rest of the sequence
+    sits in Python's text buffer where select cannot see it. Reading
+    bytes straight from the fd keeps read and wait consistent."""
+    import os
+
+    from dimergio.collector import _fd_read_char
+
+    r, w = os.pipe()
+    try:
+        os.write(w, b"\x1b[A")
+        assert read_key(lambda: _fd_read_char(r), lambda: True) == "\x1b[A"
+        os.write(w, b"\x1bOD")
+        assert read_key(lambda: _fd_read_char(r), lambda: True) == "\x1b[D"
+    finally:
+        os.close(r)
+        os.close(w)
+
+
 def test_read_key_csi_arrow_from_terminfo():
     read, wait = _reader(["\x1b", "[", "A"], [True, True, False])
     keymap = {"\x1b[A": "\x1b[A"}
