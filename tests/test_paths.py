@@ -458,21 +458,30 @@ def test_on_mmap_unreadable_maps_counts_faults_and_sets_notice(tmp_path):
 
     assert c._mmap_unreadable == 5
     assert c._mmap_notice is not None and "unreadable" in c._mmap_notice
-    assert "sudo dimergio watch" in c._mmap_notice
+    assert "dimergio watch" in c._mmap_notice
 
 
-def test_root_watch_command_names_pid_pool_and_data(tmp_path):
+def test_root_watch_command_names_pid_pool_and_data(tmp_path, monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(
+        shutil, "which",
+        lambda name: "/var/uv/env/bin14/bin/dimergio" if name == "dimergio" else None,
+    )
+    monkeypatch.setenv("HOME", "/home/jk")
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     c = Collector(
         pool=_pool(tmp_path),
         data_path=tmp_path / "pool" / "models",
         no_interactive=True,
     )
+    exe = "/var/uv/env/bin14/bin/dimergio"
     assert c._root_watch_command() == (
-        f"sudo dimergio watch --pool {tmp_path / 'pool'} "
+        f"sudo env HOME=/home/jk {exe} watch --pool {tmp_path / 'pool'} "
         f"--data {tmp_path / 'pool' / 'models'}"
     )
     assert c._root_watch_command(99) == (
-        f"sudo dimergio watch --mmap-pid 99 --pool {tmp_path / 'pool'} "
+        f"sudo env HOME=/home/jk {exe} watch --mmap-pid 99 --pool {tmp_path / 'pool'} "
         f"--data {tmp_path / 'pool' / 'models'}"
     )
 

@@ -216,7 +216,9 @@ resolved to files. The scan counts unreadable processes, lists the ones whose
 world-readable cmdline names a watched path, and the process list marks them
 `denied`; `Enter` on one explains instead of starting a watch that could
 never resolve. The TUI says so persistently and names the root command as the
-remedy. Running dimergio as root (`sudo dimergio watch`) lifts both limits.
+remedy (the printed command uses the absolute installed path — sudo's
+`secure_path` may not contain it — and preserves your `HOME` so state
+stays in your state directory). Running dimergio as root lifts both limits.
 Under sudo the tracer can remain owned by the invoking user: root accepts a
 0750 tracer owned by `SUDO_UID` (a direct root login still requires a
 root-owned one).

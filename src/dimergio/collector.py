@@ -4,6 +4,7 @@ import datetime
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -358,14 +359,30 @@ class Collector:
         self._mmap_notice = f"mmap tracing failed: {reason}"
 
     def _root_watch_command(self, pid: int | None = None) -> str:
-        """The exact sudo command that can read another user's /proc maps."""
-        parts = ["sudo", "dimergio", "watch"]
+        """The exact sudo command that can read another user's /proc maps.
+
+        Uses the resolved installed executable (sudo's secure_path may
+        not contain the directory dimergio was found in) and preserves
+        the invoking user's HOME/XDG_STATE_HOME so state stays in that
+        user's state directory instead of root's.
+        """
+        exe = shutil.which("dimergio") or sys.argv[0]
+        parts = ["sudo", "env"]
+        try:
+            home = str(Path.home())
+        except RuntimeError:
+            home = ""
+        if home:
+            parts.append(f"HOME={home}")
+        if xdg := os.environ.get("XDG_STATE_HOME"):
+            parts.append(f"XDG_STATE_HOME={xdg}")
+        parts += [exe, "watch"]
         if pid is not None:
             parts += ["--mmap-pid", str(pid)]
         parts += ["--pool", str(self.pool.mount)]
         if self.data_path != self.pool.mount:
             parts += ["--data", str(self.data_path)]
-        return " ".join(parts)
+        return shlex.join(parts)
 
     def _build_symlink_map(self) -> dict[Path, str]:
         """Real file → shortest symlink relpath, indexed from pwd up to
