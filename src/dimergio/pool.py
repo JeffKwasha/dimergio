@@ -1,22 +1,54 @@
 from __future__ import annotations
 
+import glob
+import logging
 import os
 import re
 import sys
+from collections.abc import Container
+from dataclasses import dataclass
 from pathlib import Path
 
 from .model import SPEED_WEIGHTS, Branch, Pool, speed_class_for
-from .state import StateManager
 
-# (source, mountpoint, subvol option) — one entry per mounted filesystem.
-Mount = tuple[str, Path, str]
+logger = logging.getLogger(__name__)
 
 
-def read_mounts() -> list[Mount]:
-    """Parse /proc/mounts once into the entries every pool helper needs."""
-    mounts: list[Mount] = []
-    try:
-        with open("/proc/mounts") as f:
+@dataclass(frozen=True, slots=True)
+class Mount:
+    source: str
+    mountpoint: Path
+    fstype: str
+    subvol: str = ""
+    options: str = ""
+
+    @property
+    def readonly(self) -> bool:
+        # Exact token match: "errors=remount-ro" must not count.
+        return "ro" in self.options.split(",")
+
+
+_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+class MountTable:
+    """All host-mount facts from /proc/mounts, read once per session.
+
+    Mountpoints are matched by longest prefix: a path inside a mount —
+    including a branch that is a subdirectory of its mount — belongs to
+    that mount. Duplicate mountpoints (stacked mounts) collapse to the
+    last entry.
+    """
+
+    def __init__(self, mounts: list[Mount]):
+        by_mountpoint = {m.mountpoint: m for m in mounts}
+        self._mounts = list(by_mountpoint.values())
+        self._resolved = [(m.mountpoint.resolve(), m) for m in self._mounts]
+
+    @classmethod
+    def read(cls, proc_mounts: Path = Path("/proc/mounts")) -> MountTable:
+        mounts: list[Mount] = []
+        with open(proc_mounts) as f:
             for line in f:
                 parts = line.split()
                 if len(parts) < 4:
@@ -26,18 +58,71 @@ def read_mounts() -> list[Mount]:
                     if opt.startswith("subvol="):
                         subvol = opt[len("subvol="):]
                         break
-                mounts.append((parts[0], Path(parts[1]), subvol))
-    except OSError:
-        pass
-    return mounts
+                mounts.append(Mount(
+                    source=cls._unescape(parts[0]),
+                    mountpoint=Path(cls._unescape(parts[1])),
+                    fstype=parts[2],
+                    subvol=subvol,
+                    options=parts[3],
+                ))
+        return cls(mounts)
+
+    @staticmethod
+    def _unescape(text: str) -> str:
+        return _OCTAL_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), text)
+
+    def mount_for(self, path: Path) -> Mount | None:
+        resolved = path.resolve()
+        best: Mount | None = None
+        best_depth = -1
+        for mountpoint, mount in self._resolved:
+            if _rel(resolved, mountpoint) is not None and len(mountpoint.parts) > best_depth:
+                best, best_depth = mount, len(mountpoint.parts)
+        return best
+
+    def device_for(self, path: Path) -> str | None:
+        mount = self.mount_for(path)
+        return _device_name(mount.source) if mount else None
+
+    def readonly_for(self, path: Path) -> bool:
+        """Whether the filesystem under ``path`` is mounted read-only."""
+        mount = self.mount_for(path)
+        if mount is not None:
+            return mount.readonly
+        try:
+            return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+        except OSError:
+            return False
+
+    def volume_roots(self, branches: list[Branch]) -> list[tuple[Path, Path]]:
+        """(volume root, subvolume-relative prefix) per btrfs branch.
+
+        fatrace reports through the volume mount (the filesystem's
+        top-level subvolume); a branch inside a subvolume mount maps
+        through the subvolume prefix plus its offset inside the mount.
+        """
+        result: list[tuple[Path, Path]] = []
+        for branch in branches:
+            branch_mount = self.mount_for(branch.path)
+            if branch_mount is None or not branch_mount.subvol:
+                continue
+            vol = next(
+                (m for m in self._mounts if m.source == branch_mount.source and m.subvol in ("", "/")),
+                None,
+            )
+            if vol is None:
+                continue
+            sub_rel = Path(branch_mount.subvol).relative_to("/")
+            inner = _rel(branch.path.resolve(), branch_mount.mountpoint.resolve()) or Path(".")
+            result.append((vol.mountpoint, sub_rel / inner))
+        return result
+
+    def mergerfs_mountpoints(self) -> list[Mount]:
+        return [m for m in self._mounts if m.fstype == "fuse.mergerfs"]
 
 
 def _is_under(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+    return _rel(path, root) is not None
 
 
 def _rel(path: Path, root: Path) -> Path | None:
@@ -47,26 +132,8 @@ def _rel(path: Path, root: Path) -> Path | None:
         return None
 
 
-def _mount_source(path: Path, mounts: list[Mount]) -> str | None:
-    resolved = path.resolve()
-    for source, mountpoint, _ in mounts:
-        if mountpoint.resolve() == resolved:
-            return source
-    return None
-
-
-def _resolve_device(branch_path: Path, mounts: list[Mount]) -> str | None:
-    """Map a branch path to the kernel device name backing it."""
-    source = _mount_source(branch_path, mounts)
-    return _device_name(source) if source else None
-
-
 def _device_name(device_path: str, dev_root: Path = Path("/dev")) -> str | None:
-    """Kernel device name for a mount source.
-
-    /dev/nvme0n1p1 -> nvme0n1p1, /dev/dm-7 -> dm-7, and a device-mapper or
-    by-uuid symlink resolves to whatever it points at.
-    """
+    """Kernel device name for a mount source; by-uuid/dm symlinks resolve first."""
     if not _is_under(Path(device_path), dev_root):
         return None
     try:
@@ -92,14 +159,9 @@ def _rotational(device: str, sys: Path = Path("/sys")) -> bool:
         return True
 
 
-def branch_devices(branch_path: Path, mounts: list[Mount]) -> list[str]:
-    """Every device backing the filesystem mounted at branch_path.
-
-    A branch on a multi-device btrfs pool reports all its member devices; any
-    other mount reports the single device, or [] when it cannot be resolved.
-    """
-    source = _mount_source(branch_path, mounts)
-    device = _device_name(source) if source else None
+def branch_devices(branch_path: Path, mounts: MountTable) -> list[str]:
+    """Every device backing the mount; a multi-device btrfs pool reports all members."""
+    device = mounts.device_for(branch_path)
     if device is None:
         return []
 
@@ -116,11 +178,11 @@ def branch_devices(branch_path: Path, mounts: list[Mount]) -> list[str]:
     return [device]
 
 
-def io_domains(branches: list[Branch], mounts: list[Mount]) -> tuple[list[list[str]], list[int]]:
+def io_domains(branches: list[Branch], mounts: MountTable) -> tuple[list[list[str]], list[int]]:
     """Group branches by the set of block devices that back them.
 
-    Branches sharing a btrfs pool contend for the same device queue, so they
-    form one IO domain. Returns (domain device lists, branch-to-domain index).
+    Branches sharing a btrfs pool contend for one device queue. Returns
+    (domain device lists, branch-to-domain index).
     """
     by_devices: dict[tuple[str, ...], int] = {}
     domains: list[list[str]] = []
@@ -139,218 +201,362 @@ def io_domains(branches: list[Branch], mounts: list[Mount]) -> tuple[list[list[s
     return domains, branch_to_domain
 
 
-def volume_mounts(pool: Pool, mounts: list[Mount]) -> list[tuple[Path, Path, int]]:
-    """Correlate each branch's subvolume with its parent btrfs volume mount.
+class PoolPaths:
+    """One owner of pool-space path identity for a pool and data path.
 
-    fatrace reports paths through the volume mount (e.g.
-    /mnt/dev/HGST_r1/@/games/…), while the pool/branch uses a subvolume mount
-    (e.g. /mnt/@/r1_games/…). Returns [(vol_root, subvol_rel, branch_idx)].
+    All comparisons resolve both sides first; branches are matched
+    deepest-first so a branch nested inside another wins. Results are
+    cached per session — paths cannot change location while we run.
     """
-    result: list[tuple[Path, Path, int]] = []
-    for idx, branch in enumerate(pool.branches):
-        branch_dev = None
-        branch_subvol = ""
-        for source, mountpoint, subvol in mounts:
-            if mountpoint == branch.path:
-                branch_dev, branch_subvol = source, subvol
-                break
-        if not branch_dev or not branch_subvol:
-            continue
-        vol_root = None
-        for source, mountpoint, subvol in mounts:
-            if source == branch_dev and subvol in ("", "/"):
-                vol_root = mountpoint
-                break
-        if vol_root is not None:
-            result.append((vol_root, Path(branch_subvol), idx))
-    return result
 
+    def __init__(
+        self,
+        pool: Pool,
+        mounts: MountTable,
+        data_path: Path,
+        extra_targets: Container[Path] = (),
+    ):
+        self.pool = pool
+        self.data_path = data_path
+        self.extra_targets = extra_targets
+        self._mount = pool.mount
+        self._mount_resolved = pool.mount.resolve()
+        self._data_resolved = data_path.resolve()
+        self._volume_roots = mounts.volume_roots(pool.branches)
+        self._branches = sorted(
+            ((i, b.path, b.path.resolve()) for i, b in enumerate(pool.branches)),
+            key=lambda t: len(t[2].parts),
+            reverse=True,
+        )
+        self._canonical_cache: dict[Path, Path | None] = {}
+        self._tracked_cache: dict[Path, Path | None] = {}
+        self._branch_cache: dict[Path, int | None] = {}
 
-def remap_volume_path(path: Path, mounts: list[tuple[Path, Path, int]], pool_mount: Path) -> Path | None:
-    """Convert a raw btrfs volume path to its pool-space equivalent."""
-    for vol_root, subvol_rel, _ in mounts:
-        rel = _rel(subvol_rel, Path("/"))
-        if rel is None:
-            continue
-        prefix = vol_root / rel
-        pool_rel_path = _rel(path, prefix)
-        if pool_rel_path is not None:
-            return pool_mount / pool_rel_path
-    return None
+    def canonical(self, path: Path) -> Path | None:
+        """Real file's pool-space location; None when it escapes the pool."""
+        if path in self._canonical_cache:
+            return self._canonical_cache[path]
+        try:
+            real = path.resolve()
+        except OSError:
+            real = path
+        result: Path | None = None
+        if _is_under(real, self._mount_resolved):
+            result = real
+        else:
+            for _, _, branch_resolved in self._branches:
+                rel = _rel(real, branch_resolved)
+                if rel is not None:
+                    result = self._mount_resolved / rel
+                    break
+        self._canonical_cache[path] = result
+        return result
 
+    def tracked(self, path: Path) -> Path | None:
+        """Map an observed path to its tracked pool-space canonical path."""
+        if path not in self._tracked_cache:
+            self._tracked_cache[path] = self._tracked(path)
+        return self._tracked_cache[path]
 
-def canonical_pool_path(pool: Pool, path: Path, cache: dict[Path, Path | None] | None = None) -> Path | None:
-    """Resolve path to the real file's pool-space location.
+    def _tracked(self, path: Path) -> Path | None:
+        if _is_under(path, self.data_path) or _is_under(path.resolve(), self._data_resolved):
+            return self.canonical(path)
 
-    Symlinks are resolved. A real path under the pool mount is returned as-is;
-    a real path on a branch mount is mapped back to its pool equivalent
-    (pool.mount / branch_rel). None means the path escapes the pool.
-    """
-    if cache is not None and path in cache:
-        return cache[path]
+        source = self._remap_volume(path)
+        if source is None:
+            if _is_under(path, self._mount) or _is_under(path, self._mount_resolved):
+                source = path
+            else:
+                # A path arriving directly under a branch (non-btrfs
+                # branches report this way) canonicalizes by branch prefix.
+                source = self.canonical(path)
+                if source is None:
+                    return None
 
-    try:
-        real = path.resolve()
-    except OSError:
-        real = path
-
-    result: Path | None = None
-    if _is_under(real, pool.mount):
-        result = real
-    else:
-        for branch in pool.branches:
-            rel = _rel(real, branch.path)
-            if rel is not None:
-                result = pool.mount / rel
-                break
-
-    if cache is not None:
-        cache[path] = result
-    return result
-
-
-def resolve_tracked(
-    pool: Pool,
-    path: Path,
-    data_path: Path,
-    mounts: list[tuple[Path, Path, int]] = (),
-    extra_targets: object = (),
-) -> Path | None:
-    """Map an observed path to its tracked pool-space canonical path.
-
-    Paths under the watched data path are tracked whatever they resolve to.
-    Paths reported elsewhere are first remapped from a raw btrfs volume path,
-    then accepted only when the real file lives under the data path or is one
-    of ``extra_targets`` (symlink targets the user can see inside it).
-    """
-    if _is_under(path, data_path):
-        return canonical_pool_path(pool, path)
-
-    source = remap_volume_path(path, mounts, pool.mount) if mounts else None
-    if source is None:
-        if not _is_under(path, pool.mount):
+        canonical = self.canonical(source)
+        if canonical is None:
             return None
-        source = path
-
-    canonical = canonical_pool_path(pool, source)
-    if canonical is None:
+        if (
+            _is_under(canonical, self.data_path)
+            or _is_under(canonical, self._data_resolved)
+            or canonical in self.extra_targets
+        ):
+            return canonical
         return None
-    if _is_under(canonical, data_path) or canonical in extra_targets:
-        return canonical
-    return None
+
+    def _remap_volume(self, path: Path) -> Path | None:
+        for vol_root, sub_rel in self._volume_roots:
+            rel = _rel(path, vol_root / sub_rel)
+            if rel is not None:
+                return self._mount / rel
+        return None
+
+    def branch(self, path: Path) -> int | None:
+        """Branch index holding a pool-space path; never guesses."""
+        if path not in self._branch_cache:
+            self._branch_cache[path] = self._branch(path)
+        return self._branch_cache[path]
+
+    def _branch(self, path: Path) -> int | None:
+        rel = self._pool_rel_path(path)
+        if rel is None:
+            return None
+        for idx, branch_path, _ in self._branches:
+            if (branch_path / rel).exists():
+                return idx
+        return None
+
+    def rel(self, path: Path) -> str:
+        rel = self._pool_rel_path(path)
+        return str(rel) if rel is not None else path.name
+
+    def _pool_rel_path(self, path: Path) -> Path | None:
+        return (
+            _rel(path, self._mount)
+            or _rel(path, self._mount_resolved)
+            or _rel(path.resolve(), self._mount_resolved)
+        )
 
 
-def branch_holding(pool: Pool, path: Path, cache: dict[Path, int | None] | None = None) -> int | None:
-    """Index of the branch that holds ``path``, or None when none does.
+@dataclass(frozen=True, slots=True)
+class BranchSpec:
+    path: Path
+    mode: str = "RW"
 
-    None is not a guess: paths recorded through a symlink or mergerfs artifact
-    have no real location on any branch, and callers drop them instead of
-    attributing I/O to the wrong device.
+
+_MODE_SUFFIX_RE = re.compile(r"^(RW|RO|NC)(?:,[0-9]+[BbKkMmGgTt]?)?$")
+
+
+def parse_branch_spec(spec: str) -> list[BranchSpec]:
+    """Parse a mergerfs branch spec into (path, mode) pairs.
+
+    Tokens are colon-separated; each token's last ``=`` introduces an
+    optional ``MODE[,SIZE]`` suffix, stripped only when it validates.
+    Path portions are glob-expanded and realpath'd; non-directories are
+    skipped with a warning (as mergerfs does). A glob with no matches
+    yields its literal path.
     """
-    if cache is not None and path in cache:
-        return cache[path]
+    specs: list[BranchSpec] = []
+    seen: set[Path] = set()
+    for token in spec.split(":"):
+        if not token:
+            continue
+        path_part, sep, suffix = token.rpartition("=")
+        match = _MODE_SUFFIX_RE.match(suffix) if sep else None
+        mode = match.group(1) if match else "RW"
+        pattern = path_part if match else token
+        for matched in sorted(glob.glob(pattern)) or [pattern]:
+            path = Path(matched)
+            resolved = path.resolve() if path.exists() else path
+            if resolved in seen:
+                continue
+            if resolved.exists() and not resolved.is_dir():
+                logger.warning("branch %s is not a directory — skipping", resolved)
+                continue
+            seen.add(resolved)
+            specs.append(BranchSpec(path=resolved, mode=mode))
+    return specs
 
-    idx: int | None = None
-    rel = _rel(path, pool.mount)
-    if rel is not None:
-        for i, branch in enumerate(pool.branches):
-            if (branch.path / rel).exists():
-                idx = i
-                break
 
-    if cache is not None:
-        cache[path] = idx
-    return idx
-
-
-def pool_rel(path: Path, mount: Path) -> str:
-    """Pool-relative string for ``path``, falling back to its name."""
-    rel = _rel(path, mount)
-    return str(rel) if rel is not None else path.name
+def _runtime_config(mountpoint: Path) -> tuple[str, str] | None:
+    """(fsname, branch spec) from a live pool's .mergerfs xattrs, or None."""
+    pseudo = mountpoint / ".mergerfs"
+    try:
+        branches = os.getxattr(pseudo, "user.mergerfs.branches")
+    except OSError:
+        return None
+    try:
+        name = os.getxattr(pseudo, "user.mergerfs.fsname").decode("utf-8", errors="replace")
+    except OSError:
+        name = ""
+    return (name or mountpoint.name, branches.decode("utf-8", errors="replace"))
 
 
-def discover_pools() -> list[Pool]:
-    pools_by_mount: dict[str, Pool] = {}
-    mounts = read_mounts()
+def _build_pool(mountpoint: Path, name: str, specs: list[BranchSpec], mounts: MountTable) -> Pool | None:
+    branches: list[Branch] = []
+    for spec in specs:
+        bp = spec.path
+        if not bp.exists():
+            logger.warning("pool %s: branch %s does not exist — skipping", mountpoint, bp)
+            continue
+        dev = mounts.device_for(bp)
+        rotational = _rotational(dev) if dev else True
+        speed_class = speed_class_for(dev or "", rotational)
 
-    for proc_dir in Path("/proc").iterdir():
-        if not proc_dir.name.isdigit():
+        try:
+            sv = os.statvfs(bp)
+            total = sv.f_frsize * sv.f_blocks
+            free = sv.f_frsize * sv.f_bavail
+        except OSError:
+            total = 0
+            free = 0
+
+        branches.append(Branch(
+            path=bp,
+            device=dev or "",
+            rotational=rotational,
+            mode=spec.mode,
+            readonly=mounts.readonly_for(bp),
+            total_bytes=total,
+            free_bytes=free,
+            speed_class=speed_class,
+            speed_weight=SPEED_WEIGHTS[speed_class],
+        ))
+
+    if not branches:
+        logger.error("pool %s: no usable branches", mountpoint)
+        return None
+    return Pool(mount=mountpoint, name=name.upper(), branches=branches)
+
+
+def _parse_cmdline(args: list[str]) -> tuple[Path, str, str] | None:
+    """(mountpoint, fsname, branch spec) from a mergerfs argv, or None.
+
+    Option arguments (`-o` values, flags) may precede the positionals;
+    of the positional tokens the last is the mountpoint and everything
+    before it, joined by `:`, is the branch spec. `-o mountpoint=` /
+    `-o branches=` override the positional forms.
+    """
+    positionals: list[str] = []
+    opts: dict[str, str] = {}
+    i = 1
+    while i < len(args):
+        tok = args[i]
+        if tok == "-o" and i + 1 < len(args):
+            value = args[i + 1]
+            i += 2
+        elif tok.startswith("-o") and len(tok) > 2:
+            value = tok[2:].lstrip("=")
+            i += 1
+        elif tok.startswith("-"):
+            i += 1
+            continue
+        else:
+            positionals.append(tok)
+            i += 1
+            continue
+        for part in value.split(","):
+            if "=" in part:
+                key, _, val = part.partition("=")
+                opts[key] = val
+
+    mountpoint = opts.get("mountpoint")
+    if mountpoint:
+        spec_tokens = positionals
+    elif len(positionals) >= 2:
+        mountpoint = positionals[-1]
+        spec_tokens = positionals[:-1]
+    else:
+        return None
+
+    spec = opts.get("branches") or ":".join(spec_tokens)
+    if not mountpoint or not spec:
+        return None
+    return Path(mountpoint), opts.get("fsname") or Path(mountpoint).name, spec
+
+
+def _proc_is_mergerfs(proc_dir: Path) -> bool:
+    """True when /proc/<pid>/stat names this process mergerfs.
+
+    Reading comm from stat avoids reading every process's cmdline —
+    a wedged process can block its cmdline read indefinitely, and the
+    xattr-primary path already found every mounted pool anyway.
+    """
+    try:
+        stat = (proc_dir / "stat").read_bytes()
+        comm = stat.split(b"(", 1)[1].rsplit(b")", 1)[0]
+    except (OSError, IndexError):
+        return False
+    return b"mergerfs" in comm
+
+
+def _cmdline_pools(mounts: MountTable, proc_root: Path = Path("/proc")) -> dict[str, Pool]:
+    pools: dict[str, Pool] = {}
+    specs_by_mount: dict[str, str] = {}
+    for proc_dir in sorted(proc_root.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else -1):
+        if not proc_dir.name.isdigit() or not _proc_is_mergerfs(proc_dir):
             continue
         try:
             cmdline = (proc_dir / "cmdline").read_bytes()
         except OSError:
             continue
-
-        # cmdline is NUL-separated
-        args = cmdline.split(b"\x00")
-        if not args:
+        args = [a.decode("utf-8", errors="replace") for a in cmdline.split(b"\x00") if a]
+        if not args or "mergerfs" not in Path(args[0]).name:
             continue
-        name = args[0].decode("utf-8", errors="replace")
-        if "mergerfs" not in name and name != "mergerfs":
+        parsed = _parse_cmdline(args)
+        if parsed is None:
             continue
-
-        # Parse: mergerfs branch1:branch2 mountpoint -o options
-        args_str = [a.decode("utf-8", errors="replace") for a in args if a]
-        if len(args_str) < 3:
+        mount_path, name, spec = parsed
+        key = str(mount_path.resolve())
+        if key in specs_by_mount:
+            if specs_by_mount[key] != spec:
+                logger.warning("conflicting mergerfs branch specs for %s — keeping the first", mount_path)
             continue
-
-        branch_spec = args_str[1]
-        mount_point = args_str[2]
-
-        # Extract fsname from -o options
-        all_opts = " ".join(args_str[3:])
-        m = re.search(r"\bfsname=([^,\s]+)", all_opts)
-        name = m.group(1) if m else Path(mount_point).name
-
-        branch_paths = [Path(p) for p in branch_spec.split(":")]
-        branches: list[Branch] = []
-        for bp in branch_paths:
-            if not bp.exists():
-                continue
-            dev = _resolve_device(bp, mounts)
-            rotational = _rotational(dev) if dev else True
-            speed_class = speed_class_for(dev or "", rotational)
-
-            try:
-                sv = os.statvfs(bp)
-                total = sv.f_frsize * sv.f_blocks
-                free = sv.f_frsize * sv.f_bavail
-            except OSError:
-                total = 0
-                free = 0
-
-            branches.append(Branch(
-                path=bp,
-                device=dev or "",
-                rotational=rotational,
-                total_bytes=total,
-                free_bytes=free,
-                speed_class=speed_class,
-                speed_weight=SPEED_WEIGHTS[speed_class],
-            ))
-
-        if branches:
-            mp_key = str(Path(mount_point).resolve())
-            pools_by_mount[mp_key] = Pool(
-                mount=Path(mount_point),
-                name=name.upper(),
-                branches=branches,
-            )
-
-    return list(pools_by_mount.values())
+        pool = _build_pool(mount_path.resolve(), name, parse_branch_spec(spec), mounts)
+        if pool is not None:
+            pools[key] = pool
+            specs_by_mount[key] = spec
+    return pools
 
 
-def find_pool(mount_point: str | Path) -> Pool | None:
-    target = str(Path(mount_point).resolve())
+def discover_pools(mounts: MountTable | None = None) -> list[Pool]:
+    """All mergerfs pools: live runtime config first, cmdline scan as fallback."""
+    mounts = mounts or MountTable.read()
+    pools: dict[str, Pool] = {}
+
+    for mount in mounts.mergerfs_mountpoints():
+        config = _runtime_config(mount.mountpoint)
+        if config is None:
+            continue
+        name, spec = config
+        pool = _build_pool(mount.mountpoint.resolve(), name, parse_branch_spec(spec), mounts)
+        if pool is not None:
+            pools[str(pool.mount)] = pool
+
+    for key, pool in _cmdline_pools(mounts).items():
+        pools.setdefault(key, pool)
+
+    return list(pools.values())
+
+
+def find_pool(mount_point: str | Path | None) -> Pool | None:
+    if mount_point is None:
+        return None
+    target = Path(mount_point).resolve()
     for pool in discover_pools():
-        if str(pool.mount) == target:
+        if pool.mount == target:
             return pool
     return None
 
 
+def sanitize_cwd(fallback: str | Path = "/") -> None:
+    """Recover from a dead inherited cwd.
+
+    A cwd on a FUSE mount whose daemon died (or a deleted directory)
+    makes os.getcwd() raise OSError — which rich triggers at import
+    time, long after discovery succeeded via absolute paths. Fall back
+    to $PWD, then ``fallback``, then ``/``.
+    """
+    try:
+        os.getcwd()
+        return
+    except OSError:
+        pass
+    for target in (os.environ.get("PWD"), str(fallback), "/"):
+        if not target:
+            continue
+        try:
+            os.chdir(target)
+            return
+        except OSError:
+            continue
+
+
 def find_pool_for_cwd() -> Pool | None:
-    """Find mergerfs pool containing current working directory (mount or branch)."""
-    cwd = Path.cwd().resolve()
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        return None
     for pool in discover_pools():
         try:
             cwd.relative_to(pool.mount)
@@ -366,46 +572,16 @@ def find_pool_for_cwd() -> Pool | None:
     return None
 
 
-class PoolContext:
-    """A resolved mergerfs pool plus its derived resources (state, branch lookups).
 
-    This is the single source of pool identity: every command and helper goes
-    through it so the pool name used for state files can never diverge between
-    code paths. Accepts either an already-resolved ``Pool`` or a mount path/string
-    (which it resolves via :func:`find_pool`)."""
+def require_pool(mount_point: str | Path | None) -> Pool:
+    """The pool at ``mount_point``, or exit 1 with the discovery error.
 
-    def __init__(self, pool_or_mount: "Pool | str | Path"):
-        if isinstance(pool_or_mount, Pool):
-            self.pool = pool_or_mount
-        else:
-            resolved = find_pool(pool_or_mount)
-            if resolved is None:
-                print(f"Error: no mergerfs pool found at '{pool_or_mount}'")
-                sys.exit(1)
-            self.pool = resolved
-
-        self._state: "StateManager | None" = None
-
-    @property
-    def name(self) -> str:
-        return self.pool.name
-
-    @property
-    def mount(self) -> Path:
-        return self.pool.mount
-
-    @property
-    def branches(self) -> list["Branch"]:
-        return self.pool.branches
-
-    @property
-    def state(self) -> "StateManager":
-        if self._state is None:
-            self._state = StateManager(self.pool.name)
-        return self._state
-
-    def branch_path(self, label: str) -> Path | None:
-        for b in self.pool.branches:
-            if b.label == label:
-                return b.path
-        return None
+    ``None`` (no pool auto-detected for the cwd, none passed) is a
+    first-class input: it exits with guidance, never a TypeError.
+    """
+    pool = find_pool(mount_point) if mount_point is not None else None
+    if pool is None:
+        where = "the current directory" if mount_point is None else f"'{mount_point}'"
+        print(f"Error: no mergerfs pool found at {where} — pass --pool PATH")
+        sys.exit(1)
+    return pool

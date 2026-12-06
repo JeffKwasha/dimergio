@@ -4,7 +4,8 @@ import logging
 import sys
 
 from . import __version__
-from .cli import build_parser, cmd_cleanup, cmd_status, cmd_undo, cmd_watch
+from .cli import build_parser, cmd_cleanup, cmd_setup, cmd_status, cmd_undo, cmd_watch
+from .pool import sanitize_cwd
 
 
 def main() -> None:
@@ -16,6 +17,7 @@ def main() -> None:
     logger = logging.getLogger("dimergio")
     logger.info("dimergio v%s", __version__)
 
+    sanitize_cwd()
     parser = build_parser()
     args = parser.parse_args()
 
@@ -28,6 +30,8 @@ def main() -> None:
             cmd_cleanup(args)
         case "undo":
             cmd_undo(args)
+        case "setup":
+            cmd_setup(args)
         case _:
             parser.print_help()
             sys.exit(1)

@@ -1,17 +1,13 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Assumed SSD physical block / minimum read-granularity (bytes). NAND pages are
-# 4K-16K and erase blocks 128K-256K+, so 128K is a reasonable floor for the
-# smallest unit of physical cost a read can incur on a typical consumer SSD.
-# Used purely as a normalization floor for cost comparison (iowait-per-MB), not
-# a physical constant — tune per device if needed.
+# Normalization floor for iowait-per-MB cost comparison, not a physical constant.
 SSD_BLOCK_BYTES = 128 * 1024
 
-# Speed class → Rich color name, shared by every panel that color-codes branches.
-SPEED_COLORS = {"hdd": "blue", "ssd": "teal", "nvme": "green"}
+SPEED_COLORS = {"hdd": "blue", "ssd": "cyan", "nvme": "green"}
 
 
 def speed_color(speed_class: str) -> str:
@@ -19,8 +15,6 @@ def speed_color(speed_class: str) -> str:
 
 
 def effective_size_bytes(sz: int) -> int:
-    """Physical cost floor for comparison: file size rounded up to the SSD
-    block size, with a minimum of one block."""
     return max(SSD_BLOCK_BYTES, ((sz + SSD_BLOCK_BYTES - 1) // SSD_BLOCK_BYTES) * SSD_BLOCK_BYTES)
 
 
@@ -34,16 +28,24 @@ def fmt_bytes(b: int) -> str:
     return f"{b}B"
 
 
-# Relative throughput per tier, used for savings projection and move ordering.
+def fmt_si(value: float) -> str:
+    """Compact SI count for aligned display: 999 -> '999', 2400 -> '2.4K'."""
+    v = float(value)
+    for unit in ("", "K", "M", "B", "T"):
+        if abs(v) < 1000 or unit == "T":
+            return f"{v:.0f}" if not unit else f"{v:.1f}{unit}"
+        v /= 1000
+    return f"{v:.1f}T"  # unreachable; the loop always returns at T
+
+
 SPEED_WEIGHTS = {"nvme": 10, "ssd": 4, "hdd": 1}
 
 
 def speed_class_for(device: str, rotational: bool) -> str:
     """Tier for a branch's backing device.
 
-    The rotational flag is the trustworthy signal. Device names only separate
-    NVMe from other flash, since both report rotational=0. md arrays stay
-    conservative: the flag describes the array, not the disks under it.
+    The rotational flag is trustworthy; names only separate NVMe from other
+    flash (both report rotational=0). md arrays stay conservative.
     """
     if device.startswith("md"):
         return "hdd"
@@ -52,35 +54,64 @@ def speed_class_for(device: str, rotational: bool) -> str:
     return "nvme" if device.startswith("nvme") else "ssd"
 
 
-@dataclass(slots=True, unsafe_hash=True)
+@dataclass(slots=True)
 class Branch:
     path: Path
     device: str           # kernel device name, e.g. "dm-3" or "nvme0n1p1"
     rotational: bool      # True = HDD, False = SSD/NVMe
+    mode: str = "RW"      # mergerfs branch mode: RW | RO | NC
+    readonly: bool = False  # underlying filesystem mounted read-only
     total_bytes: int = 0
     free_bytes: int = 0
-    speed_class: str = "hdd"   # "nvme", "ssd", or "hdd"
-    speed_weight: int = 1      # relative throughput: hdd=1, ssd=4, nvme=10
+    speed_class: str = "hdd"
+    speed_weight: int = 1
 
-    @property
-    def label(self) -> str:
-        return self.path.name
 
-    @property
-    def short_label(self) -> str:
-        name = self.path.name
-        for suffix in ("_games", "_nvme", "_ssd", "_r1", "_r2"):
-            if name.endswith(suffix):
-                name = name[:-len(suffix)]
-                break
-        return name if name else self.path.name
+def _relative_label(rel: Path) -> str:
+    name = rel.name
+    for suffix in ("_games", "_nvme", "_ssd", "_r1", "_r2"):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    stripped = name if name else rel.name
+    return stripped if rel.parent == Path(".") else f"{rel.parent}/{stripped}"
 
 
 @dataclass(slots=True)
 class Pool:
     mount: Path
-    name: str             # fsname from mount options (e.g. "GAMMAS")
+    name: str
     branches: list[Branch] = field(default_factory=list)
+
+    def labels(self) -> list[str]:
+        """Unique display labels in branch order; never identity.
+
+        Derived from each branch path relative to the branches' common
+        prefix (its parent when a branch equals the prefix), so a branch
+        nested under a shared directory keeps its provenance:
+        ``/mnt/@/n128/ai`` labels as ``n128/ai``, not ``ai``.
+        """
+        if not self.branches:
+            return []
+        paths = [b.path for b in self.branches]
+        try:
+            common = Path(os.path.commonpath(paths))
+        except ValueError:
+            common = paths[0].parent
+        base = common.parent if any(p == common for p in paths) else common
+
+        seen: dict[str, int] = {}
+        labels: list[str] = []
+        for path in paths:
+            try:
+                rel = path.relative_to(base)
+            except ValueError:
+                rel = Path(path.name)
+            label = _relative_label(rel)
+            count = seen.get(label, 0) + 1
+            seen[label] = count
+            labels.append(label if count == 1 else f"{label}#{count}")
+        return labels
 
 
 @dataclass(slots=True)
@@ -103,23 +134,20 @@ class FileAccumulator:
     first_seen: float = 0.0
     last_seen: float = 0.0
     iowait_debt: float = 0.0
-    target_branch_idx: int | None = None  # marks intent for SELECT mode
-    # Human-readable label (a symlink path when one points at this file), used
-    # for display only — ``path`` always stays the real file location.
+    target_branch_idx: int | None = None
+    # Display label (symlink rel path when one points here); ``path`` stays real.
     display_name: str = ""
 
     def observe(self, ts: float) -> None:
         self.observe_n(ts, 1)
 
     def observe_n(self, ts: float, n: int) -> None:
-        """Count ``n`` reads in one call (an mmap window is n faults)."""
         self.total_reads += n
         if not self.first_seen:
             self.first_seen = ts
         self.last_seen = ts
 
     def charge(self, seconds: float) -> None:
-        """Bill the I/O wait this file's reads caused in a closed window."""
         self.iowait_debt += seconds
 
 

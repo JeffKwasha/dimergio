@@ -16,6 +16,7 @@ reader). These tests lock that behavior in without needing a real terminal.
 import shutil
 import subprocess
 import threading
+from pathlib import Path
 from unittest import mock
 
 from dimergio.collector import Collector
@@ -40,7 +41,6 @@ def _make_collector() -> Collector:
     return Collector(pool=pool, data_path=__import__("pathlib").Path("/pool"))
 
 
-# ─── readchar disambiguates arrows from Esc ─────────────────────────
 def test_readchar_distinguishes_arrow_from_esc():
     """The core invariant that prevents the MONITOR/SELECT bounce bug.
 
@@ -57,8 +57,7 @@ def test_readchar_distinguishes_arrow_from_esc():
     assert key.ESC == "\x1b"
     assert key.DOWN != key.ESC
     assert key.UP != key.ESC
-    # A down-arrow string starts with ESC but is strictly longer, so a
-    # prefix-only match (the old bug) would be wrong.
+    # Longer than ESC, so a prefix-only match (the old bug) would be wrong.
     assert not key.DOWN.startswith(key.ESC) or len(key.DOWN) > len(key.ESC)
 
 
@@ -69,7 +68,6 @@ def test_readchar_enter_is_lf():
     assert key.ENTER == "\n"
 
 
-# ─── escape-sequence dialect normalization ───────────────────────────
 def test_normalize_key_canonical_forms_pass_through():
     """The canonical CSI arrow/home/end sequences are unchanged, so every
     dialect maps onto them and readchar's constants stay the source of truth."""
@@ -140,7 +138,6 @@ def test_normalize_key_ordinary_keys_unchanged():
     assert normalize_key(" ") == " "
 
 
-# ─── terminfo resolution (broad compatibility) ───────────────────────
 _FAKE_INFOCMP = "\n".join([
     "\tkcub1=\\EOD,",
     "\tkcud1=\\EOB,",
@@ -199,7 +196,6 @@ def test_terminfo_keymap_falls_back_to_none():
         assert terminfo_keymap() is None
 
 
-# ─── apply_nav: the shared navigation source of truth ──────────────
 def test_nav_up_down_clamped():
     assert apply_nav(0, 0, 10, 5, "down") == (0, 1)
     assert apply_nav(0, 0, 10, 5, "up") == (0, 0)  # clamp at top
@@ -207,18 +203,15 @@ def test_nav_up_down_clamped():
 
 
 def test_nav_scroll_follows_selection():
-    # Selected moves past the visible window -> scroll follows.
     assert apply_nav(0, 4, 10, 5, "down") == (1, 5)
     assert apply_nav(0, 5, 10, 5, "down") == (2, 6)
-    # Moving up above the scroll origin pulls scroll back.
     assert apply_nav(1, 1, 10, 5, "up") == (0, 0)
 
 
 def test_nav_page_home_end():
     assert apply_nav(0, 0, 10, 5, "page_down") == (5, 9)
     assert apply_nav(5, 9, 10, 5, "page_up") == (0, 0)
-    # Home/End no longer scroll lists — they switch focus between the file
-    # and process lists, so apply_nav ignores them.
+    # Home/End switch focus now, so apply_nav must ignore them.
     assert apply_nav(0, 0, 10, 5, "end") == (0, 0)
     assert apply_nav(5, 9, 10, 5, "home") == (5, 9)
 
@@ -232,7 +225,6 @@ def test_nav_empty_list_is_safe():
     assert apply_nav(0, 0, 0, 5, "page_down") == (0, 0)
 
 
-# ─── Navigation keys are identical in monitor and select modes ──────
 def test_nav_kind_mapping_is_complete():
     """Every navigation verb apply_nav knows is bound in the Keys map."""
     from dimergio.tui_keys import Keys
@@ -260,16 +252,13 @@ def test_keys_is_single_source_of_truth():
     assert keys.PROC_SORT == ("mmap", "reads", "iowait")
 
     src = inspect.getsource(Collector._run_interactive)
-    # The old scattered lookup tables must be gone.
     assert "_SHIFT_MAP" not in src
     assert "_SORT_KEYS" not in src
     assert "_NAV_KIND" not in src
-    # Handlers dispatch through the shared bindings object.
     assert "KEYS.ENTER" in src
     assert "KEYS.NAV" in src
     assert "KEYS.FOCUS_TOGGLE" in src
     assert "KEYS.PROC_SORT" in src
-    # Legend hints are sourced from Keys, not inline strings.
     assert "KEYS.BROWSE_HINT" in src
     assert "KEYS.PREVIEW_HINT" in src
 
@@ -285,7 +274,6 @@ def test_no_digit_mark_keys():
     src = inspect.getsource(Collector._run_interactive)
     assert "SHIFT_DIGIT" not in src
     assert "key.isdigit()" not in src
-    # SPACE (mark the selected file) remains the marking gesture.
     assert "KEYS.SPACE" in src
 
 
@@ -298,7 +286,6 @@ def test_tab_toggles_focus_and_left_right_sort_focused_panel():
 
     src = inspect.getsource(Collector._run_interactive)
     assert "KEYS.FOCUS_TOGGLE" in src
-    # Sort handlers act on the focused panel (proc_sort vs sort_key).
     assert "proc_sort = _cycle_sort_key" in src
     assert "KEYS.PROC_SORT" in src
 
@@ -316,7 +303,6 @@ def test_empty_procs_list_falls_through_to_files():
     assert 'focus == "procs"' in src
 
 
-# ─── fatrace lifecycle owns proc + reader thread together ───────────
 def test_start_stop_fatrace_manages_proc_and_thread():
     """Regression test for the old MONITOR↔SELECT desync bug.
 
@@ -326,8 +312,7 @@ def test_start_stop_fatrace_manages_proc_and_thread():
     """
     collector = _make_collector()
 
-    # Fake fatrace process whose stdout blocks until the proc is stopped,
-    # so the reader thread stays alive for the duration of the test.
+    # Fake proc whose stdout blocks until stopped, keeping the reader alive.
     stop = threading.Event()
     fake_stdout = mock.MagicMock()
 
@@ -338,14 +323,14 @@ def test_start_stop_fatrace_manages_proc_and_thread():
     fake_stdout.__iter__.return_value = _blocking_lines()
     fake_proc = mock.MagicMock()
     fake_proc.stdout = fake_stdout
-    # Mimic a real fatrace: terminating the process ends the stdout stream,
-    # which unwinds the reader's `for raw in proc.stdout` loop.
+    fake_proc.stderr = iter(())
+    fake_proc.poll.return_value = None
+    # terminate() ends the stdout stream, unwinding the reader loop.
     fake_proc.terminate.side_effect = stop.set
 
     sampler = mock.MagicMock()
 
     with mock.patch.object(subprocess, "Popen", return_value=fake_proc):
-        # Starting twice is a no-op (idempotent).
         collector.start_fatrace(sampler)
         first_proc = collector._fatrace_proc
         first_thread = collector._fatrace_thread
@@ -355,7 +340,6 @@ def test_start_stop_fatrace_manages_proc_and_thread():
         collector.start_fatrace(sampler)
         assert collector._fatrace_proc is first_proc
 
-        # Stopping clears both, and joins the reader thread.
         collector.stop_fatrace()
         assert collector._fatrace_proc is None
         assert collector._fatrace_thread is None
@@ -364,12 +348,10 @@ def test_start_stop_fatrace_manages_proc_and_thread():
 
 def test_stop_fatrace_is_safe_when_not_running():
     collector = _make_collector()
-    # Should not raise when nothing is running.
     collector.stop_fatrace()
     assert collector._fatrace_proc is None
 
 
-# ─── Merged BROWSE screen: single dispatch, no mode split ──────────
 def test_run_interactive_no_separate_monitor_select_dispatch():
     """The merged screen must not retain the old monitor/select split.
 
@@ -383,18 +365,14 @@ def test_run_interactive_no_separate_monitor_select_dispatch():
     from dimergio.collector import Collector
 
     src = inspect.getsource(Collector._run_interactive)
-    # The old per-mode handlers must be gone.
     assert "_handle_monitor_key" not in src
     assert "_handle_select_key" not in src
-    # The merged handlers must be present.
     assert "_handle_browse_key" in src
     assert "_handle_preview_key" in src
-    # No leftover 'mode = "monitor"' / 'mode == "select"' style dispatch.
     assert 'mode == "monitor"' not in src
     assert 'mode == "select"' not in src
 
 
-# ─── terminal is left clean on exit ─────────────────────────────────
 
 
 def test_run_interactive_refuses_pipe():
@@ -454,7 +432,6 @@ def test_browse_enter_can_flip_in_preview():
     assert "in_preview" in nonlocals, "in_preview must be nonlocal or the flag never flips"
 
 
-# ─── read_key: a bare Esc must not block or eat the next key ────────
 def _reader(chunks, waits):
     data = list(chunks)
     gates = list(waits)
@@ -487,6 +464,26 @@ def test_read_key_plain_key():
     assert read_key(read, wait, None) == "q"
 
 
+def test_read_key_assembles_escape_sequence_from_fd():
+    """Regression: reading keys via buffered sys.stdin while select()ing
+    on its fd truncates arrows to a lone ESC — the rest of the sequence
+    sits in Python's text buffer where select cannot see it. Reading
+    bytes straight from the fd keeps read and wait consistent."""
+    import os
+
+    from dimergio.collector import _fd_read_char
+
+    r, w = os.pipe()
+    try:
+        os.write(w, b"\x1b[A")
+        assert read_key(lambda: _fd_read_char(r), lambda: True) == "\x1b[A"
+        os.write(w, b"\x1bOD")
+        assert read_key(lambda: _fd_read_char(r), lambda: True) == "\x1b[D"
+    finally:
+        os.close(r)
+        os.close(w)
+
+
 def test_read_key_csi_arrow_from_terminfo():
     read, wait = _reader(["\x1b", "[", "A"], [True, True, False])
     keymap = {"\x1b[A": "\x1b[A"}
@@ -511,3 +508,55 @@ def test_read_key_timeout_mid_sequence_falls_back_to_dialect_table():
     read, wait = _reader(["\x1b", "[", "A"], [True, False])
 
     assert read_key(read, wait, None) == "\x1b["
+
+
+def test_help_lines_cover_display_and_every_key():
+    from dimergio.collector import _help_lines
+    from dimergio.tui_keys import Keys
+
+    assert Keys().HELP == "?"
+    joined = "\n".join(_help_lines())
+    for needle in ("Monitoring screen", "ΔIO", "mmap", "NAND", "denied", "Space", "Enter", "Esc", "Tab", "?", "PageUp"):
+        assert needle in joined, needle
+
+
+def test_bottom_anchored_pads_above_short_panel():
+    import io
+
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.text import Text
+
+    from dimergio.collector import _bottom_anchored
+
+    buf = io.StringIO()
+    console = Console(file=buf, width=40, height=12, force_terminal=False)
+    console.print(_bottom_anchored(Panel(Text("x")), console))
+    lines = buf.getvalue().splitlines()
+
+    assert len(lines) == 12
+    assert lines[0].strip() == ""
+    assert lines[-1].startswith("╰")
+
+
+def test_nand_warning_counts_only_nand_sources():
+    from types import SimpleNamespace
+
+    from dimergio.collector import _nand_warning
+    from dimergio.model import Branch
+
+    branches = [
+        Branch(path=Path("/hdd"), device="", rotational=True, speed_class="hdd"),
+        Branch(path=Path("/ssd"), device="", rotational=False, speed_class="ssd"),
+        Branch(path=Path("/nvme"), device="", rotational=False, speed_class="nvme"),
+    ]
+    plans = [
+        SimpleNamespace(file=SimpleNamespace(branch_idx=0)),
+        SimpleNamespace(file=SimpleNamespace(branch_idx=1)),
+        SimpleNamespace(file=SimpleNamespace(branch_idx=2)),
+    ]
+
+    warning = _nand_warning(plans, branches, enabled=True)
+    assert warning is not None and "2 move(s)" in warning
+    assert _nand_warning(plans, branches, enabled=False) is None
+    assert _nand_warning(plans[:1], branches, enabled=True) is None

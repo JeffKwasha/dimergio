@@ -19,6 +19,9 @@ class MmapCandidate:
     pid: int
     process_name: str
     read_bytes: int = 0
+    # Another user's process: its cmdline names the data path, but /proc
+    # io and maps are unreadable, so faults could never resolve to files.
+    unreadable: bool = False
 
 
 def proc_comm(pid: int) -> str:
@@ -40,21 +43,21 @@ def _proc_io_read_bytes(pid: int) -> int:
     return 0
 
 
+# dimergio's own bin/, beside this package: the same place the fatrace
+# capability copy lives, so one uninstall removes both binaries.
+_PACKAGE_BIN = Path(__file__).resolve().parent / "bin"
+
+
 class MmapWatcher:
     """Detect mmap (page-fault) reads that fanotify/fatrace never see.
 
-    fanotify does not report accesses that happen through mmap(2), so a model
-    loaded by llama.cpp leaves no trace in fatrace.  MmapWatcher closes that
-    gap with a CO-RE eBPF tracer (``dimergio-mmap``) that counts page faults
-    per (pid, inode) and streams them to this process, which hands them to the
-    collector's normal accumulation pipeline.
-
-    Cost scales with actual faults (zero when idle) — no PTE walks, no
-    per-window scans of the whole mapping.
+    fanotify does not report mmap(2) accesses, so MmapWatcher counts page
+    faults per (pid, mapping start) with a CO-RE eBPF tracer (``dimergio-mmap``) and
+    hands them to the normal accumulation pipeline. Cost scales with faults.
     """
 
-    # A cached /proc/<pid>/maps is re-read when a lookup misses after this long.
     MAPS_TTL_S = 2.0
+    STARTUP_TIMEOUT_S = 2.0
 
     def __init__(
         self,
@@ -73,6 +76,10 @@ class MmapWatcher:
         self._stderr_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._watching: set[int] = set()
+        # Pids whose /proc/<pid>/maps could not be read (different user):
+        # their faults arrive but can never be resolved to paths.
+        self.maps_denied: set[int] = set()
+        self.scan_unreadable: int = 0
         # pid -> (mapping start -> path, when the map was built)
         self._map_cache: dict[int, tuple[dict[int, Path], float]] = {}
         self._candidates: list[MmapCandidate] = []
@@ -80,16 +87,21 @@ class MmapWatcher:
         self._on_failure = on_failure
         self._stderr_tail: collections.deque[str] = collections.deque(maxlen=5)
         self._interval_ms = interval_ms
+        self._startup = threading.Event()
+        self._startup_ok = False
 
     def _find_binary(self) -> str | None:
         """Locate the tracer, but never let an environment variable pick a
         binary that root would then execute."""
         override = os.environ.get("DIMERGIO_MMAP_BIN")
-        candidate = override or shutil.which("dimergio-mmap")
+        package = _PACKAGE_BIN / "dimergio-mmap"
+        candidate = override or (str(package) if package.is_file() else None)
+        if candidate is None:
+            candidate = shutil.which("dimergio-mmap")
         if candidate is None:
             self.last_error = (
-                "dimergio-mmap not found: build it with "
-                "`make -C src/dimergio/bpf && sudo make -C src/dimergio/bpf install`"
+                f"dimergio-mmap not found: build it with "
+                f"`make -C {_PACKAGE_BIN.parent / 'bpf'} install`"
             )
             return None
         if not os.access(candidate, os.X_OK):
@@ -101,9 +113,22 @@ class MmapWatcher:
             except OSError:
                 self.last_error = f"dimergio-mmap is unreadable: {candidate}"
                 return None
-            if st.st_uid != 0 or st.st_mode & 0o022:
+            if st.st_mode & 0o022:
                 self.last_error = (
                     f"refusing to run a writable tracer as root: {candidate}"
+                )
+                return None
+            # sudo dimergio must be able to run the tracer that its own user
+            # installed; a direct root login still needs a root-owned file.
+            sudo_uid = os.environ.get("SUDO_UID")
+            allowed_owner = st.st_uid == 0 or (
+                sudo_uid is not None and str(st.st_uid) == sudo_uid
+            )
+            if not allowed_owner:
+                self.last_error = (
+                    f"refusing to run a tracer owned by another user as root: "
+                    f"{candidate} (uid {st.st_uid}) — rebuild it as yourself: "
+                    f"dimergio setup --rebuild"
                 )
                 return None
         return candidate
@@ -124,16 +149,15 @@ class MmapWatcher:
         with self._lock:
             return set(self._watching)
 
-    # ── one-shot candidate scan ──────────────────────────────────────
     def scan(self) -> list[MmapCandidate]:
-        """Return processes doing storage I/O whose file mappings fall under
-        the watched data path, sorted by total ``read_bytes`` descending.
+        """Processes doing storage I/O whose mappings fall under the watched
+        data path, sorted by total ``read_bytes``.
 
-        ``read_bytes`` is a monotonic per-process counter (mmap page-ins
-        included), so the ordering is stable across scans — unlike a rate,
-        which would collapse to zero between scans.
+        ``read_bytes`` is a monotonic counter, so ordering is stable between
+        scans; a rate would collapse to zero.
         """
         totals: list[MmapCandidate] = []
+        unreadable = 0
         for entry in os.listdir("/proc"):
             if not entry.isdigit():
                 continue
@@ -144,10 +168,44 @@ class MmapWatcher:
             rb = _proc_io_read_bytes(pid)
             if rb > 0 and self._has_mapping_under_data(pid):
                 totals.append(MmapCandidate(pid=pid, process_name=name, read_bytes=rb))
-        totals.sort(key=lambda c: c.read_bytes, reverse=True)
+            else:
+                # Distinguish "no I/O" from "another user's process":
+                # /proc/<pid>/maps is owner-only, so a PermissionError
+                # here means this pid can never be a resolvable candidate.
+                try:
+                    with open(f"/proc/{pid}/maps"):
+                        pass
+                except PermissionError:
+                    unreadable += 1
+                    if self._cmdline_names_data(pid):
+                        totals.append(MmapCandidate(
+                            pid=pid, process_name=name, unreadable=True,
+                        ))
+                except OSError:
+                    pass
+        totals.sort(key=lambda c: (not c.unreadable, c.read_bytes), reverse=True)
         with self._lock:
             self._candidates = totals
+            self.scan_unreadable = unreadable
         return totals
+
+    def _cmdline_names_data(self, pid: int) -> bool:
+        """Whether a process we cannot read maps for names a watched path in
+        its world-readable cmdline."""
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read()
+        except OSError:
+            return False
+        for arg in raw.decode("utf-8", errors="replace").split("\0"):
+            if not arg.startswith("/"):
+                continue
+            try:
+                if self._path_ok(Path(arg)):
+                    return True
+            except OSError:
+                continue
+        return False
 
     def _has_mapping_under_data(self, pid: int) -> bool:
         try:
@@ -166,10 +224,9 @@ class MmapWatcher:
             return False
         return False
 
-    # ── tracer lifecycle ─────────────────────────────────────────────
     def enable(self, pid: int, on_event: Callable[[int, int, int], None]) -> bool:
-        """Start tracing ``pid``'s mmap page faults.  Returns False if the
-        tracer binary is unavailable or failed to start."""
+        """Start tracing ``pid``'s mmap page faults; False when the tracer is
+        unavailable or failed to start."""
         if not self._binary:
             if self.last_error is None:
                 self.last_error = "mmap tracer is not available"
@@ -182,6 +239,15 @@ class MmapWatcher:
                 return False
             self._watching.add(pid)
             self._send(f"+{pid}\n")
+            if self._proc is not None and isinstance(self._proc.poll(), int):
+                self._watching.discard(pid)
+                self.last_error = (
+                    self._stderr_tail[-1] if self._stderr_tail else "mmap tracer exited"
+                )
+                logger.warning("%s", self.last_error)
+                if self._on_failure is not None:
+                    self._on_failure(self.last_error)
+                return False
         return True
 
     def disable(self, pid: int) -> None:
@@ -211,14 +277,15 @@ class MmapWatcher:
 
     def _start_tracer(self) -> bool:
         assert self._binary is not None
-        cmd = [self._binary, "--interval-ms", str(self._interval_ms)]
+        self._startup.clear()
+        self._startup_ok = False
+        self.last_error = None
+        cmd = [self._binary, "--interval-ms", str(self._interval_ms),
+               "--owner-pid", str(os.getpid())]
         if self._use_sudo and os.geteuid() != 0:
-            # The tracer runs under sudo while the TUI's key reader owns the
-            # terminal. An interactive sudo would prompt on /dev/tty and, on
-            # exit, restore termios over the TUI's raw mode — silently killing
-            # all keyboard input. Refuse to run it unless sudo is passwordless,
-            # and detach the child from the controlling terminal entirely so it
-            # can never touch the user's tty.
+            # The tracer runs under sudo while the TUI owns the terminal: an
+            # interactive prompt would restore termios over the TUI's raw mode
+            # and kill keyboard input, so require passwordless sudo and detach.
             if subprocess.run(["sudo", "-n", "true"]).returncode != 0:
                 import getpass
                 self.last_error = "mmap tracer needs passwordless sudo"
@@ -252,13 +319,19 @@ class MmapWatcher:
         self._thread.start()
         for pid in self._watching:
             self._send(f"+{pid}\n")
+        if not self._startup.wait(self.STARTUP_TIMEOUT_S):
+            if self.last_error is None:
+                self.last_error = "mmap tracer did not attach"
+            self._stop_tracer()
+            return False
+        if not self._startup_ok:
+            self._stop_tracer()
+            return False
         return True
 
     def _drain_stderr(self, proc) -> None:
-        """Keep the tracer's own error lines so a failure can name its cause.
-
-        The child prints one startup line on success and a libbpf reason when
-        loading or attaching fails. We never discard that reason.
+        """Keep the tracer's error lines so a failure can name its cause; the
+        child prints one startup line, or a libbpf reason when attach fails.
         """
         if proc.stderr is None:
             return
@@ -270,8 +343,35 @@ class MmapWatcher:
                 self._stderr_tail.append(line)
                 if "attached" in line:
                     logger.info("mmap tracer: %s", line)
+                    self._startup_ok = True
+                    self._startup.set()
+                elif "failed to enable pid" in line:
+                    self.last_error = line
+                    logger.warning("%s", line)
+                    if self._on_failure is not None:
+                        self._on_failure(line)
+                elif any(
+                    marker in line
+                    for marker in ("failed to load BPF", "failed to attach kprobe",
+                                   "failed to open BPF")
+                ):
+                    self.last_error = line
+                    logger.warning("mmap tracing failed: %s", line)
+                    self._startup_ok = False
+                    self._startup.set()
+                    if self._on_failure is not None:
+                        self._on_failure(line)
         except (OSError, ValueError):
             pass
+        if not self._startup.is_set():
+            if self.last_error is None:
+                self.last_error = (
+                    self._stderr_tail[-1]
+                    if self._stderr_tail
+                    else "mmap tracer exited before attaching"
+                )
+            self._startup_ok = False
+            self._startup.set()
 
     def _stop_tracer(self) -> None:
         proc, thread = self._proc, self._thread
@@ -320,8 +420,7 @@ class MmapWatcher:
             cb = self._on_event
             if cb is not None:
                 cb(pid, addr, count)
-        # Tracer exited. If we did not ask it to stop, the user's request to
-        # trace has failed and must be reported now, with the child's reason.
+        # Unexpected exit: the user's trace request failed; report the child's reason.
         with self._lock:
             expected = self._proc is not proc
             if not expected:
@@ -344,14 +443,12 @@ class MmapWatcher:
             if self._on_failure is not None:
                 self._on_failure(reason)
 
-    # ── inode → path resolution ──────────────────────────────────────
     def resolve_path(self, pid: int, addr: int) -> Path | None:
         """Resolve a mapping start address to the file behind it.
 
-        Inodes cannot identify a mapping here: a file mapped through mergerfs
-        faults on its backing file, so the kernel's inode never matches the
-        FUSE inode in /proc/<pid>/maps. The mapping start address does, and the
-        line that carries it also carries the path the process opened.
+        A mergerfs-mapped file faults on its backing file, so inodes never
+        match the FUSE inode in /proc/<pid>/maps; the start address does, and
+        its line carries the path the process opened.
         """
         with self._lock:
             cached = self._map_cache.get(pid)
@@ -381,6 +478,10 @@ class MmapWatcher:
                     except ValueError:
                         continue
                     d[start] = Path(parts[5])
+        except PermissionError:
+            self.maps_denied.add(pid)
         except OSError:
             pass
+        else:
+            self.maps_denied.discard(pid)
         return d

@@ -72,6 +72,15 @@ def test_speed_class_matrix():
     assert speed_class_for("", True) == "hdd"
 
 
+def test_speed_colors():
+    from dimergio.model import speed_color
+
+    assert speed_color("hdd") == "blue"
+    assert speed_color("ssd") == "cyan"
+    assert speed_color("nvme") == "green"
+    assert speed_color("unknown") == "white"
+
+
 def test_every_speed_class_has_a_weight():
     for tier in ("nvme", "ssd", "hdd"):
         assert SPEED_WEIGHTS[tier] >= 1
